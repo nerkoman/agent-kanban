@@ -296,6 +296,36 @@ function renderStats(visible, total) {
   }
 }
 
+const AGENT_ICON = { working: "⚙", question: "❓", approval: "✋", idle: "💤", unknown: "?" };
+const CI_ICON = { pending: "⏳", success: "✓", failure: "✗" };
+const STALE_MS = 5 * 60 * 1000;
+
+function agentStale(a) {
+  const ts = Date.parse(a.updated_at);
+  return !isNaN(ts) && Date.now() - ts > STALE_MS;
+}
+
+function safeUrl(u) {
+  return /^https?:\/\//i.test(u || "") ? u : "";
+}
+
+function agentChipsHTML(a) {
+  if (!a) return "";
+  const stale = agentStale(a);
+  const suffix = stale ? " · stale: sync not running?" : "";
+  const cls = stale ? " is-stale" : "";
+  let out = "";
+  if (a.state !== "gone" && AGENT_ICON[a.state]) {
+    const title = `${a.state} · ${a.worktree || "-"} · updated ${localTime(a.updated_at)}${suffix}`;
+    out += `<span class="chip chip--agent chip--agent-${escapeHTML(a.state)}${cls}" title="${escapeHTML(title)}">${AGENT_ICON[a.state]}</span>`;
+  }
+  if (a.pr_number != null && CI_ICON[a.ci]) {
+    const title = `PR #${a.pr_number} · CI ${a.ci}${suffix}`;
+    out += `<span class="chip chip--pr chip--pr-${escapeHTML(a.ci)}${cls}" data-pr-url="${escapeHTML(safeUrl(a.pr_url))}" title="${escapeHTML(title)}">#${escapeHTML(String(a.pr_number))} ${CI_ICON[a.ci]}</span>`;
+  }
+  return out;
+}
+
 function cardEl(t) {
   const div = document.createElement("article");
   div.className = "card";
@@ -314,10 +344,21 @@ function cardEl(t) {
       ${running ? `<span class="chip chip--running" title="Running now: ${escapeHTML(t.running.join(", "))}">▶ agent</span>` : ""}
       ${age ? `<span class="chip chip--age" title="In this column since ${escapeHTML(localTime(t.moved_at))}">${age}</span>` : ""}
       ${t.archived_at ? `<span class="chip chip--age" title="Archived ${escapeHTML(localTime(t.archived_at))}">archived</span>` : ""}
+      ${agentChipsHTML(t.agent)}
     </div>
     <div class="card__title">${escapeHTML(t.title)}</div>
+    ${t.agent && t.agent.state === "question" && t.agent.detail ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(t.agent.detail.split("\n")[0])}</div>` : ""}
     ${t.external_blocker ? `<div class="card__meta"><span class="card__blocker" title="${escapeHTML(t.external_blocker)}">${escapeHTML(t.external_blocker)}</span></div>` : ""}
   `;
+  const pr = div.querySelector(".chip--pr");
+  if (pr) {
+    pr.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const u = pr.dataset.prUrl;
+      if (u) window.open(u, "_blank", "noopener");
+    });
+    if (pr.dataset.prUrl) pr.classList.add("is-link");
+  }
   div.addEventListener("click", () => {
     if (state.isDragging) return;
     openTaskModal(t.id);
@@ -339,6 +380,7 @@ function matchesFilters(t) {
     if (f === "prio:high" && t.priority !== "high") return false;
     if (f === "blocked" && !t.external_blocker) return false;
     if (f === "unassigned" && t.assignee) return false;
+    if (f === "needs-me" && !(t.agent && (t.agent.state === "question" || t.agent.state === "approval"))) return false;
     if (f.startsWith("assignee:")) {
       const want = f.slice("assignee:".length);
       const have = t.assignee || "";
@@ -502,6 +544,7 @@ async function openTaskModal(taskId) {
   $("#m-blocker").value = t.external_blocker || "";
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   renderLinks(t.links);
+  renderWorker(t.agent);
   renderHistory(t.history, t.history_total);
   $("#m-comment").value = "";
   $("#modal").hidden = false;
@@ -532,6 +575,40 @@ async function toggleArchiveTask() {
   } catch (e) {
     toast(`Error: ${e.message}`, "err");
   }
+}
+
+const WORKER_HINT = {
+  question: "Reply in a comment below to answer.",
+  approval: "Open the worker's tab in super.engineering to approve.",
+  gone: "Worker session closed.",
+};
+
+function renderWorker(a) {
+  const field = $("#m-worker-field");
+  const el = $("#m-worker");
+  if (!a) {
+    field.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  const stale = agentStale(a) ? ` <span class="worker__stale">· stale: sync not running?</span>` : "";
+  const rows = [
+    `<div class="worker__row"><b>State</b> ${AGENT_ICON[a.state] || ""} ${escapeHTML(a.state)}</div>`,
+    a.worktree ? `<div class="worker__row"><b>Worktree</b> ${escapeHTML(a.worktree)}</div>` : "",
+    `<div class="worker__row"><b>Updated</b> ${escapeHTML(localTime(a.updated_at))}${stale}</div>`,
+  ];
+  if (a.pr_number != null) {
+    const label = `#${escapeHTML(String(a.pr_number))}`;
+    const u = safeUrl(a.pr_url);
+    const link = u ? `<a href="${escapeHTML(u)}" target="_blank" rel="noopener">${label}</a>` : label;
+    rows.push(`<div class="worker__row"><b>PR</b> ${link} · CI ${escapeHTML(a.ci)} ${CI_ICON[a.ci] || ""}</div>`);
+  }
+  if (a.state === "question" && a.detail) {
+    rows.push(`<pre class="worker__detail">${escapeHTML(a.detail)}</pre>`);
+  }
+  if (WORKER_HINT[a.state]) rows.push(`<div class="worker__hint">${WORKER_HINT[a.state]}</div>`);
+  el.innerHTML = rows.join("");
+  field.hidden = false;
 }
 
 function renderLinks(links) {

@@ -833,6 +833,76 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/tasks/{task_id}/agent-status:
+    put:
+      summary: Put Agent Status
+      description: 'Record the live state of the worker on a card. Ephemeral: no history
+
+        row, no event, no rule trigger.'
+      operationId: put_agent_status_api_tasks__task_id__agent_status_put
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: x-kanban-actor
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Kanban-Actor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentStatusIn'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Put Agent Status Api Tasks  Task Id  Agent Status
+                  Put
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      summary: Delete Agent Status
+      operationId: delete_agent_status_api_tasks__task_id__agent_status_delete
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Delete Agent Status Api Tasks  Task Id  Agent Status
+                  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/tasks/{task_id}/links:
     post:
       summary: Add Link
@@ -1055,6 +1125,40 @@ paths:
                 $ref: '#/components/schemas/HTTPValidationError'
 components:
   schemas:
+    AgentStatusIn:
+      properties:
+        state:
+          type: string
+          title: State
+        detail:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Detail
+        worktree:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Worktree
+        pr_url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pr Url
+        pr_number:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Pr Number
+        ci:
+          type: string
+          title: Ci
+          default: none
+      additionalProperties: false
+      type: object
+      required:
+      - state
+      title: AgentStatusIn
     AssignRequest:
       properties:
         assignee:

@@ -265,6 +265,15 @@ class BlockersRequest(_Strict):
     blocker_ids: list[str]
 
 
+class AgentStatusIn(_Strict):
+    state: str
+    detail: str | None = None
+    worktree: str | None = None
+    pr_url: str | None = None
+    pr_number: int | None = None
+    ci: str = "none"
+
+
 class ProjectCreate(BaseModel):
     id: str = Field(..., description="slug: lowercase, a-z 0-9 -, 2-32 chars")
     name: str
@@ -344,6 +353,7 @@ def get_board(
         raise HTTPException(404, f"project {project} not found")
     by_status: dict[str, list[dict[str, Any]]] = {s: [] for s in STATUSES}
     tasks = _store.list_tasks(project_id=project, include_archived=include_archived)
+    agents = _store.agent_statuses([t.id for t in tasks])
     for t in tasks:
         by_status[t.status].append(
             {
@@ -363,6 +373,7 @@ def get_board(
                 "project_id": t.project_id,
                 # run_command processes currently running for this card
                 "running": running.get(t.id, []),
+                "agent": asdict(agents[t.id]) if t.id in agents else None,
             }
         )
     archived_count = 0
@@ -870,6 +881,33 @@ def add_comment(
         raise HTTPException(400, str(e))
     _kick()
     return {"ok": True}
+
+
+@app.put("/api/tasks/{task_id}/agent-status")
+def put_agent_status(
+    task_id: str, req: AgentStatusIn, x_kanban_actor: str | None = Header(None),
+    x_kanban_via: str | None = Header(None, include_in_schema=False),
+) -> dict[str, Any]:
+    """Record the live state of the worker on a card. Ephemeral: no history
+    row, no event, no rule trigger."""
+    try:
+        st = _store.set_agent_status(
+            task_id, state=req.state, detail=req.detail, worktree=req.worktree,
+            pr_url=req.pr_url, pr_number=req.pr_number, ci=req.ci,
+            source=_actor(x_kanban_actor, x_kanban_via),
+        )
+    except KeyError:
+        raise HTTPException(404, f"task {task_id} not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return asdict(st)
+
+
+@app.delete("/api/tasks/{task_id}/agent-status")
+def delete_agent_status(task_id: str) -> dict[str, Any]:
+    if not _store.get_task(task_id, history_limit=0):
+        raise HTTPException(404, f"task {task_id} not found")
+    return {"ok": True, "deleted": _store.clear_agent_status(task_id)}
 
 
 @app.post("/api/tasks/{task_id}/links", status_code=201)
