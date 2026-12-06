@@ -175,8 +175,87 @@ def test_migration_from_v4_database(tmp_path):
     try:
         t = s.get_task("T-001")
         assert t.archived_at is None and t.title == "old"
-        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "5"
+        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "6"
         s.record_rule_firing("r", "T-001", t.moved_at)
         assert s.rule_last_fired("r", "T-001", t.moved_at) is not None
     finally:
         s.close()
+
+
+# ---------------------------------------------------------------------------
+# Agent status
+# ---------------------------------------------------------------------------
+
+
+def test_agent_status_roundtrip(store):
+    t = store.create_task("A", project_id="proj")
+    st = store.set_agent_status(
+        t.id, state="question", detail="Q?", ci="pending", pr_number=93,
+        source="agent:kanban-sync",
+    )
+    got = store.get_agent_status(t.id)
+    assert got == st
+    assert (got.state, got.detail, got.ci, got.pr_number, got.source) == (
+        "question", "Q?", "pending", 93, "agent:kanban-sync")
+    from datetime import datetime
+    datetime.fromisoformat(got.updated_at)
+    assert store.get_task(t.id).agent["state"] == "question"
+
+
+def test_agent_status_upsert_and_clear(store):
+    t = store.create_task("A", project_id="proj")
+    store.set_agent_status(t.id, state="question", detail="Q?", ci="pending",
+                           pr_number=93, pr_url="u", worktree="w", source="s1")
+    store.set_agent_status(t.id, state="idle", source="s2")
+    got = store.get_agent_status(t.id)
+    assert (got.state, got.detail, got.ci, got.pr_number, got.pr_url,
+            got.worktree, got.source) == ("idle", None, "none", None, None, None, "s2")
+    assert store.clear_agent_status(t.id) is True
+    assert store.get_agent_status(t.id) is None
+    assert store.clear_agent_status(t.id) is False
+
+
+def test_agent_status_validation(store):
+    t = store.create_task("A", project_id="proj")
+    with pytest.raises(ValueError):
+        store.set_agent_status(t.id, state="busy", source="s")
+    with pytest.raises(ValueError):
+        store.set_agent_status(t.id, state="idle", ci="red", source="s")
+    with pytest.raises(ValueError):
+        store.set_agent_status(t.id, state="idle", detail="x" * 2001, source="s")
+    with pytest.raises(KeyError):
+        store.set_agent_status("T-nope", state="idle", source="s")
+    store.set_agent_status(t.id, state="idle", detail="x" * 2000, source="s")
+
+
+def test_agent_status_not_in_history(store):
+    t = store.create_task("A", project_id="proj")
+    before = store.get_task(t.id).history_total
+    store.set_agent_status(t.id, state="working", source="s")
+    assert store.get_task(t.id).history_total == before
+    store.clear_agent_status(t.id)
+    assert store.get_task(t.id).history_total == before
+
+
+def test_agent_statuses_batch(store):
+    a = store.create_task("A", project_id="proj")
+    b = store.create_task("B", project_id="proj")
+    c = store.create_task("C", project_id="proj")
+    store.set_agent_status(a.id, state="working", source="s")
+    store.set_agent_status(b.id, state="gone", source="s")
+    got = store.agent_statuses([a.id, b.id, c.id])
+    assert set(got) == {a.id, b.id}
+    assert got[b.id].state == "gone"
+    assert store.agent_statuses([]) == {}
+
+
+def test_agent_status_migration_v6(store):
+    row = store._conn.execute(
+        "SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    assert row["value"] == "6"
+    assert store._conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='task_agent_status'").fetchone()
+    t = store.create_task("A", project_id="proj")
+    store.set_agent_status(t.id, state="working", source="s")
+    store._conn.execute("DELETE FROM tasks WHERE id=?", (t.id,))
+    assert store.get_agent_status(t.id) is None

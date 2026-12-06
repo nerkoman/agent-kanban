@@ -106,6 +106,19 @@ CREATE TABLE IF NOT EXISTS command_jobs (
     PRIMARY KEY (rule_key, task_id)
 );
 
+-- Ephemeral per-card worker status (pushed by an external sync; not in task_history)
+CREATE TABLE IF NOT EXISTS task_agent_status (
+    task_id     TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    state       TEXT NOT NULL,   -- working | question | approval | idle | gone | unknown
+    detail      TEXT,            -- question text, or a short note
+    worktree    TEXT,            -- display name/path of the worker's checkout
+    pr_url      TEXT,
+    pr_number   INTEGER,
+    ci          TEXT,            -- none | pending | success | failure
+    source      TEXT NOT NULL,   -- actor that pushed it, e.g. agent:kanban-sync
+    updated_at  TEXT NOT NULL
+);
+
 -- meta for migrations
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,

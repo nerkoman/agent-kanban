@@ -140,6 +140,24 @@ class TaskHistory:
     comment: str | None
 
 
+AGENT_STATES: tuple[str, ...] = ("working", "question", "approval", "idle", "gone", "unknown")
+AGENT_CI: tuple[str, ...] = ("none", "pending", "success", "failure")
+AGENT_DETAIL_MAX = 2000
+
+
+@dataclass
+class AgentStatus:
+    task_id: str
+    state: str
+    detail: str | None
+    worktree: str | None
+    pr_url: str | None
+    pr_number: int | None
+    ci: str
+    source: str
+    updated_at: str
+
+
 @dataclass
 class Task:
     id: str
@@ -161,6 +179,7 @@ class Task:
     # Total number of history rows; ``history`` may hold only the newest ones.
     history_total: int = 0
     blockers: list[str] = field(default_factory=list)
+    agent: dict | None = None
 
     def to_public(self) -> dict[str, Any]:
         d = asdict(self)
@@ -280,12 +299,19 @@ class Store:
             self._migrate_v3()
             self._migrate_v4()
             self._migrate_v5()
+            self._migrate_v6()
 
     def _schema_version(self) -> int:
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'"
         ).fetchone()
         return int(row["value"]) if row else 1
+
+    def _migrate_v6(self) -> None:
+        """v5 → v6: task_agent_status table (created via schema.sql,
+        this method only bumps the version)."""
+        if self._schema_version() < 6:
+            self._conn.execute("UPDATE meta SET value='6' WHERE key='schema_version'")
 
     def _migrate_v5(self) -> None:
         """v4 → v5: tasks.archived_at (rule_firings comes from schema.sql)."""
@@ -434,7 +460,78 @@ class Store:
                     (task_id, max(0, int(history_limit))),
                 ).fetchall()[::-1]
             t.history = [self._row_to_history(r) for r in h_rows]
+            st = self._get_agent_status_locked(task_id)
+            t.agent = asdict(st) if st else None
         return t
+
+    # ------------------------------------------------------------------
+    # Agent status (ephemeral; never written to task_history)
+    # ------------------------------------------------------------------
+
+    def _get_agent_status_locked(self, task_id: str) -> AgentStatus | None:
+        row = self._conn.execute(
+            "SELECT * FROM task_agent_status WHERE task_id=?", (task_id,)
+        ).fetchone()
+        return AgentStatus(**dict(row)) if row else None
+
+    def set_agent_status(
+        self,
+        task_id: str,
+        *,
+        state: str,
+        detail: str | None = None,
+        worktree: str | None = None,
+        pr_url: str | None = None,
+        pr_number: int | None = None,
+        ci: str = "none",
+        source: str,
+    ) -> AgentStatus:
+        if state not in AGENT_STATES:
+            raise ValueError(f"invalid state {state!r}; expected one of {AGENT_STATES}")
+        if ci not in AGENT_CI:
+            raise ValueError(f"invalid ci {ci!r}; expected one of {AGENT_CI}")
+        if detail is not None and len(detail) > AGENT_DETAIL_MAX:
+            raise ValueError(f"detail exceeds {AGENT_DETAIL_MAX} characters")
+        with self._lock:
+            if not self._conn.execute(
+                "SELECT 1 FROM tasks WHERE id=?", (task_id,)
+            ).fetchone():
+                raise KeyError(task_id)
+            self._conn.execute(
+                "INSERT OR REPLACE INTO task_agent_status"
+                "(task_id, state, detail, worktree, pr_url, pr_number, ci, source, updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (task_id, state, detail, worktree, pr_url, pr_number, ci, source, _now()),
+            )
+            return self._get_agent_status_locked(task_id)
+
+    def get_agent_status(self, task_id: str) -> AgentStatus | None:
+        with self._lock:
+            return self._get_agent_status_locked(task_id)
+
+    def agent_statuses(self, task_ids: list[str]) -> dict[str, AgentStatus]:
+        ids = list(task_ids)
+        if not ids:
+            return {}
+        out: dict[str, AgentStatus] = {}
+        with self._lock:
+            for i in range(0, len(ids), 500):
+                chunk = ids[i : i + 500]
+                rows = self._conn.execute(
+                    "SELECT * FROM task_agent_status WHERE task_id IN (%s)"
+                    % ",".join("?" * len(chunk)),
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    out[r["task_id"]] = AgentStatus(**dict(r))
+        return out
+
+    def clear_agent_status(self, task_id: str) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM task_agent_status WHERE task_id=?", (task_id,)
+            )
+            return cur.rowcount > 0
 
     def history(
         self, task_id: str, *, limit: int = 100, before_id: int | None = None

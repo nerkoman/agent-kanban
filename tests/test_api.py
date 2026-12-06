@@ -201,3 +201,48 @@ def test_http_mcp_bridge_marks_its_requests(client):
     out = client.post("/mcp", json=call, headers=h).text
     assert "reserved for a human" in out
     assert main._store.get_task(t["id"]).status == "testing"
+
+
+def test_agent_status_put_get_board(client):
+    t = _new(client)
+    other = _new(client)
+    r = client.put(
+        f"/api/tasks/{t['id']}/agent-status",
+        json={"state": "working", "detail": "compiling", "ci": "pending"},
+        headers={"X-Kanban-Actor": "agent:kanban-sync"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["source"] == "agent:kanban-sync"
+    cards = {
+        c["id"]: c
+        for col in client.get("/api/board", params={"project_id": "api"}).json()["tasks"].values()
+        for c in col
+    }
+    assert cards[t["id"]]["agent"]["state"] == "working"
+    assert cards[other["id"]]["agent"] is None
+
+
+def test_agent_status_errors(client):
+    t = _new(client)
+    url = f"/api/tasks/{t['id']}/agent-status"
+    assert client.put("/api/tasks/nope/agent-status", json={"state": "idle"}).status_code == 404
+    assert client.put(url, json={"state": "busy"}).status_code == 400
+    assert client.put(url, json={"state": "idle", "colour": 1}).status_code == 422
+
+
+def test_agent_status_delete(client):
+    t = _new(client)
+    url = f"/api/tasks/{t['id']}/agent-status"
+    assert client.put(url, json={"state": "idle"}).status_code == 200
+    assert client.get(f"/api/tasks/{t['id']}").json()["agent"]["state"] == "idle"
+    r = client.delete(url)
+    assert r.status_code == 200 and r.json() == {"ok": True, "deleted": True}
+    assert client.get(f"/api/tasks/{t['id']}").json()["agent"] is None
+    assert client.delete("/api/tasks/nope/agent-status").status_code == 404
+
+
+def test_agent_status_does_not_feed_events(client):
+    t = _new(client)
+    before = client.get(f"/api/tasks/{t['id']}/history").json()["total"]
+    client.put(f"/api/tasks/{t['id']}/agent-status", json={"state": "question"})
+    assert client.get(f"/api/tasks/{t['id']}/history").json()["total"] == before

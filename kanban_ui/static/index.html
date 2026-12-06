@@ -70,6 +70,7 @@
           <button class="filter-chip" data-filter="prio:high" title="HIGH only">HIGH</button>
           <button class="filter-chip" data-filter="blocked" title="With blocker only">Blocker</button>
           <button class="filter-chip" data-filter="assignee:agent" title="Agents only">Agents</button>
+          <button class="filter-chip" data-filter="needs-me" title="A worker waits on you">Needs me</button>
           <button class="filter-chip" data-filter="unassigned" title="No assignee">Unassigned</button>
         </div>
         <div class="topbar__actions">
@@ -161,6 +162,10 @@
             <input type="text" id="m-link-value" placeholder="filename or url" />
             <button class="btn btn--ghost" id="btn-add-link">+</button>
           </div>
+        </div>
+        <div class="field" id="m-worker-field" hidden>
+          <label>Worker</label>
+          <div id="m-worker"></div>
         </div>
         <div class="field">
           <label>History</label>

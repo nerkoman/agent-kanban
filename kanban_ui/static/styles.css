@@ -1420,6 +1420,30 @@ input.field--error {
   animation: kb-pulse 2s ease-in-out infinite;
 }
 
+.chip--agent { border: 1px solid transparent; }
+.chip--agent-working { background: rgba(46, 160, 67, 0.16); color: #2ea043; border-color: rgba(46, 160, 67, 0.45); }
+.chip--agent-idle, .chip--agent-unknown { background: rgba(128, 128, 128, 0.16); color: #888; border-color: rgba(128, 128, 128, 0.4); }
+.chip--agent-question { background: #d97706; color: #fff; border-color: #b45309; font-weight: 700; }
+.chip--agent-approval { background: #dc2626; color: #fff; border-color: #991b1b; font-weight: 700; }
+.chip--pr { border: 1px solid rgba(128, 128, 128, 0.4); background: rgba(128, 128, 128, 0.12); }
+.chip--pr.is-link { cursor: pointer; }
+.chip--pr-success { color: #2ea043; border-color: rgba(46, 160, 67, 0.45); }
+.chip--pr-failure { color: #dc2626; border-color: rgba(220, 38, 38, 0.5); }
+.chip--pr-pending { color: #d97706; border-color: rgba(217, 119, 6, 0.5); }
+.is-stale { opacity: .6; border-style: dashed; }
+.card__question {
+  margin-top: 4px;
+  font-size: 11px;
+  font-style: italic;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.worker__row { margin-bottom: 2px; }
+.worker__row b { display: inline-block; min-width: 76px; opacity: .7; font-weight: 600; }
+.worker__detail { white-space: pre-wrap; margin: 6px 0; padding: 8px; border-radius: 6px; background: rgba(128, 128, 128, 0.12); font-size: 12px; }
+.worker__hint { font-style: italic; opacity: .8; margin-top: 4px; }
+
 @keyframes kb-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.55; }
