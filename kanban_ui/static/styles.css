@@ -106,6 +106,7 @@ button { font: inherit; }
 .sidebar.is-collapsed .sidebar__brand,
 .sidebar.is-collapsed .proj__name,
 .sidebar.is-collapsed .proj__count,
+.sidebar.is-collapsed .proj__needs,
 .sidebar.is-collapsed .proj__menu,
 .sidebar.is-collapsed .proj-add,
 .sidebar.is-collapsed .proj-archive {
@@ -230,6 +231,19 @@ button { font: inherit; }
   flex-shrink: 0;
 }
 .proj--active .proj__count { color: var(--fg); }
+
+.proj__needs {
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #d97706;
+  color: #fff;
+  border: 1px solid #b45309;
+  font-feature-settings: "tnum";
+  flex-shrink: 0;
+}
 
 .proj__menu {
   width: 22px;
@@ -401,6 +415,16 @@ button { font: inherit; }
   cursor: pointer;
   transition: all 0.12s;
   white-space: nowrap;
+}
+.filter-chip__count {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #d97706;
+  color: #fff;
+  font-weight: 700;
+  font-size: 11px;
 }
 .filter-chip:hover { color: var(--fg); border-color: var(--line-strong); }
 .filter-chip.is-on {
@@ -1177,6 +1201,7 @@ input.field--error {
   .sidebar .sidebar__brand,
   .sidebar .proj__name,
   .sidebar .proj__count,
+  .sidebar .proj__needs,
   .sidebar .proj__menu,
   .sidebar .proj-add,
   .sidebar .proj-archive { display: none; }
