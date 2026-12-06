@@ -30,7 +30,7 @@ import threading
 
 DEFAULT_PROJECT_ID = os.environ.get("KANBAN_DEFAULT_PROJECT_ID", "default")
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -143,6 +143,7 @@ class TaskHistory:
 AGENT_STATES: tuple[str, ...] = ("working", "question", "approval", "idle", "gone", "unknown")
 AGENT_CI: tuple[str, ...] = ("none", "pending", "success", "failure")
 AGENT_DETAIL_MAX = 2000
+NEEDS_ME_STALE_SECONDS = 300
 
 
 @dataclass
@@ -199,6 +200,7 @@ class Project:
     path: str | None = None
     task_counts: dict[str, int] = field(default_factory=dict)
     total_tasks: int = 0
+    needs_me: int = 0
 
     def to_public(self) -> dict[str, Any]:
         return asdict(self)
@@ -1142,8 +1144,19 @@ class Store:
         if not include_archived:
             sql += " WHERE archived = 0"
         sql += " ORDER BY sort_order, name"
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(seconds=NEEDS_ME_STALE_SECONDS)
+        ).isoformat(timespec="seconds")
         with self._lock:
             rows = self._conn.execute(sql).fetchall()
+            needs_rows = self._conn.execute(
+                "SELECT t.project_id AS project_id, COUNT(*) AS n "
+                "FROM task_agent_status s JOIN tasks t ON t.id = s.task_id "
+                "WHERE s.state IN ('question', 'approval') "
+                "AND t.archived_at IS NULL AND s.updated_at >= ? "
+                "GROUP BY t.project_id",
+                (cutoff,),
+            ).fetchall()
             counts_rows = self._conn.execute(
                 "SELECT project_id, status, COUNT(*) AS n "
                 "FROM tasks WHERE archived_at IS NULL GROUP BY project_id, status"
@@ -1153,9 +1166,11 @@ class Store:
         for r in counts_rows:
             counts.setdefault(r["project_id"], {})[r["status"]] = r["n"]
             totals[r["project_id"]] = totals.get(r["project_id"], 0) + r["n"]
+        needs_me = {r["project_id"]: r["n"] for r in needs_rows}
         result = []
         for r in rows:
             p = self._row_to_project(r)
+            p.needs_me = needs_me.get(p.id, 0)
             p.task_counts = counts.get(p.id, {})
             p.total_tasks = totals.get(p.id, 0)
             result.append(p)

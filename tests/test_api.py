@@ -246,3 +246,12 @@ def test_agent_status_does_not_feed_events(client):
     before = client.get(f"/api/tasks/{t['id']}/history").json()["total"]
     client.put(f"/api/tasks/{t['id']}/agent-status", json={"state": "question"})
     assert client.get(f"/api/tasks/{t['id']}/history").json()["total"] == before
+
+
+def test_projects_carry_needs_me(client):
+    t = _new(client)
+    r = client.put(f"/api/tasks/{t['id']}/agent-status", json={"state": "question"})
+    assert r.status_code == 200, r.text
+    projects = {p["id"]: p for p in client.get("/api/projects").json()["projects"]}
+    assert projects["api"]["needs_me"] >= 1
+    assert all(isinstance(p["needs_me"], int) for p in projects.values())
