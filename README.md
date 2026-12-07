@@ -38,6 +38,7 @@ Toggle theme with `t`, cycle profiles with `p`. Or pin a theme/profile via URL: 
 - **One event stream**: every change — UI, REST, MCP agent, script, rule — lands in the task history, and rules and webhooks react to it the same way.
 - **REST API + auto-generated OpenAPI** for opencode / Open WebUI / any LLM with function calling. Scripts sign their changes with `X-Kanban-Actor`.
 - Archive instead of delete: archived cards leave the board but keep their status. Links to single cards: `/t/T-042`.
+- **Review & merge**: a "Review & merge" button on Testing cards with a PR runs a headless Claude review, fixes blocking findings (max 2 rounds), merges as Gekkotron and moves the card to Done, or to Blocked with a reason. A per-project **Auto-merge** toggle does the same once CI is green, skipping PRs that touch migrations, CI files, lockfiles or env/secret files.
 
 ## Quickstart
 

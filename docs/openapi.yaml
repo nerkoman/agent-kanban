@@ -591,6 +591,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/tasks/{task_id}/review:
+    post:
+      summary: Review Task
+      description: Start the built-in review job (agent review, then merge) for a
+        card.
+      operationId: review_task_api_tasks__task_id__review_post
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Review Task Api Tasks  Task Id  Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/tasks/{task_id}/history:
     get:
       summary: Get Task History
@@ -1349,6 +1377,11 @@ components:
           - type: string
           - type: 'null'
           title: Path
+        auto_merge:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Auto Merge
       type: object
       title: ProjectUpdate
     SourceGitRequest:
