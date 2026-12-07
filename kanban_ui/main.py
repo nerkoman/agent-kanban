@@ -339,6 +339,20 @@ def index_for_task(task_id: str, project_id: str | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _card_jobs() -> tuple[dict[str, list[str]], dict[str, list[dict[str, Any]]]]:
+    """Per card: names of running jobs, and queued jobs with their place in line."""
+    cmds = rules_status()["commands"]
+    running: dict[str, list[str]] = {}
+    for r in cmds["running"]:
+        running.setdefault(r["task_id"], []).append(r["rule"])
+    queued: dict[str, list[dict[str, Any]]] = {}
+    seen: dict[str, int] = {}
+    for q in cmds["queued"]:  # in queue order, per rule
+        seen[q["rule"]] = seen.get(q["rule"], 0) + 1
+        queued.setdefault(q["task_id"], []).append({"rule": q["rule"], "position": seen[q["rule"]]})
+    return running, queued
+
+
 @app.get("/api/board")
 def get_board(
     project: str | None = Query(None, description="project slug"),
@@ -347,9 +361,7 @@ def get_board(
 ) -> dict[str, Any]:
     project = project or project_id or DEFAULT_PROJECT_ID
     columns = status_meta()
-    running: dict[str, list[str]] = {}
-    for r in rules_status()["commands"]["running"]:
-        running.setdefault(r["task_id"], []).append(r["rule"])
+    running, queued = _card_jobs()
     proj = _store.get_project(project)
     if proj is None:
         raise HTTPException(404, f"project {project} not found")
@@ -375,6 +387,8 @@ def get_board(
                 "project_id": t.project_id,
                 # run_command processes currently running for this card
                 "running": running.get(t.id, []),
+                # run_command jobs waiting for a slot: [{rule, position}], 1 = next
+                "queued": queued.get(t.id, []),
                 "agent": asdict(agents[t.id]) if t.id in agents else None,
             }
         )
@@ -755,7 +769,14 @@ async def review_task(task_id: str) -> dict[str, Any]:
     reason = review_refusal(_store, t)
     if reason:
         raise HTTPException(409, reason)
-    return {"ok": True, "result": submit_review(_store, t, "button")}
+    result = submit_review(_store, t, "button")
+    _running, queued = _card_jobs()
+    mine = next((q for q in queued.get(t.id, []) if q["rule"] == "review"), None)
+    if mine is not None:
+        ahead = mine["position"] - 1
+        result = ("Review queued: waiting for a free reviewer slot"
+                  + (f" ({ahead} ahead of it)" if ahead else " (next in line)"))
+    return {"ok": True, "result": result, "queued": mine}
 
 
 @app.get("/api/tasks/{task_id}/history")

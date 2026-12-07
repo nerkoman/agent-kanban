@@ -364,6 +364,7 @@ function cardEl(t) {
       <span class="chip chip--size-${escapeHTML(t.size)}">${escapeHTML(t.size)}</span>
       ${t.assignee ? `<span class="chip chip--assignee">${escapeHTML(t.assignee)}</span>` : ""}
       ${running ? `<span class="chip chip--running" title="Running now: ${escapeHTML(t.running.join(", "))}">${t.running.includes("review") ? "🔍 review" : "▶ agent"}</span>` : ""}
+      ${queuedChipHTML(t)}
       ${age ? `<span class="chip chip--age" title="In this column since ${escapeHTML(localTime(t.moved_at))}">${age}</span>` : ""}
       ${t.archived_at ? `<span class="chip chip--age" title="Archived ${escapeHTML(localTime(t.archived_at))}">archived</span>` : ""}
       ${agentChipsHTML(t.agent)}
@@ -663,6 +664,18 @@ function taskPrUrl(t) {
   return l ? l.value : null;
 }
 
+function queuedLabel(q) {
+  return q.position === 1 ? "next in line" : `${q.position - 1} ahead`;
+}
+
+function queuedChipHTML(t) {
+  const q = (t.queued || [])[0];
+  if (!q || (t.running || []).length) return "";
+  const what = q.rule === "review" ? "review" : "agent";
+  const all = t.queued.map(x => `${x.rule}: ${queuedLabel(x)}`).join(", ");
+  return `<span class="chip chip--queued" title="Waiting for a free slot (${escapeHTML(all)})">⏳ ${what} · ${escapeHTML(queuedLabel(q))}</span>`;
+}
+
 function renderReview(t) {
   const field = $("#m-review-field");
   const btn = $("#btn-review");
@@ -672,9 +685,14 @@ function renderReview(t) {
   if (field.hidden) return;
   const card = Object.values((state.board && state.board.tasks) || {}).flat().find(x => x.id === t.id);
   const busy = !!(card && (card.running || []).includes("review"));
-  btn.disabled = busy;
-  btn.title = busy ? "A review is already running" : "Review the PR with Claude, fix if needed, and merge";
-  hint.textContent = busy ? "Review in progress…" : "";
+  const waiting = card && (card.queued || []).find(q => q.rule === "review");
+  btn.disabled = busy || !!waiting;
+  btn.title = busy ? "A review is already running"
+    : waiting ? "A review is already queued for this card"
+    : "Review the PR with Claude, fix if needed, and merge";
+  hint.textContent = busy ? "Review in progress…"
+    : waiting ? `Review queued, waiting for a free reviewer slot (${queuedLabel(waiting)})`
+    : "";
 }
 
 async function reviewTask() {

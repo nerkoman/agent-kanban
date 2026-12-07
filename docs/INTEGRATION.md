@@ -249,7 +249,7 @@ Key endpoints:
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/board?project=<id>` | board view (tasks grouped by column; each card carries `status`, `running`); `include_archived=true` |
+| GET | `/api/board?project=<id>` | board view (tasks grouped by column; each card carries `status`, `running`, `queued` (`[{rule, position}]`, 1 = next in line)); `include_archived=true` |
 | GET | `/api/projects` | list of projects |
 | POST | `/api/projects` | create project |
 | POST | `/api/projects/{id}/connect` | write `.mcp.json` + CLAUDE.md block into the project directory |

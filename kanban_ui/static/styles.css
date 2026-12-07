@@ -1420,6 +1420,12 @@ input.field--error {
   animation: kb-pulse 2s ease-in-out infinite;
 }
 
+.chip--queued {
+  background: rgba(210, 153, 34, 0.14);
+  color: #d29922;
+  border: 1px solid rgba(210, 153, 34, 0.45);
+}
+
 .chip--agent { border: 1px solid transparent; }
 .chip--agent-working { background: rgba(46, 160, 67, 0.16); color: #2ea043; border-color: rgba(46, 160, 67, 0.45); }
 .chip--agent-idle, .chip--agent-unknown { background: rgba(128, 128, 128, 0.16); color: #888; border-color: rgba(128, 128, 128, 0.4); }

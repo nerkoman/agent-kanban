@@ -243,3 +243,18 @@ def test_auto_needs_a_pr(client, started, auto_project):
     assert main._store.rule_last_fired("builtin:review-auto", t.id, t.moved_at) is None
     _put_status(client, t.id)
     assert len(started) == 1
+
+
+def test_queued_review_is_visible_on_board(client, started):
+    """With one reviewer slot, a second review waits — and the card says so."""
+    first, second = _card(), _card()
+    assert client.post(f"/api/tasks/{first.id}/review").status_code == 200
+    r = client.post(f"/api/tasks/{second.id}/review")
+    assert r.status_code == 200
+    assert r.json()["queued"] == {"rule": "review", "position": 1}
+    assert "queued" in r.json()["result"].lower()
+    board = client.get("/api/board", params={"project": "rv"}).json()
+    cards = {c["id"]: c for col in board["tasks"].values() for c in col}
+    assert cards[first.id]["running"] == ["review"] and cards[first.id]["queued"] == []
+    assert cards[second.id]["running"] == []
+    assert cards[second.id]["queued"] == [{"rule": "review", "position": 1}]
