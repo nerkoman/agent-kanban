@@ -1,0 +1,71 @@
+"""Built-in review job: ``python -m kanban_ui.review <task_id> <mode>``.
+
+The job is submitted through the same CommandRunner as rules.json commands
+(one per card, concurrency cap, persisted queue), under a built-in rule that
+``CommandRunner.restore`` always knows about.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+from typing import Any, Literal
+
+from kanban_store import Store
+from kanban_ui.automation import rules as rules_mod
+
+REVIEW_KEY = "builtin:review"
+REVIEW_MAX_RUNS = 3
+
+
+def _board_url() -> str:
+    host = os.environ.get("KANBAN_HOST") or "127.0.0.1"
+    port = os.environ.get("KANBAN_PORT") or "7777"
+    return f"http://{host}:{port}"
+
+
+def review_rule() -> dict[str, Any]:
+    return {
+        "id": REVIEW_KEY,
+        "name": "review",
+        "trigger": {"type": "manual"},
+        "action": {
+            "type": "run_command",
+            "cmd": sys.executable,
+            "args": ["-m", "kanban_ui.review", "{task_id}", "{mode}"],
+            "env": {"KANBAN_URL": _board_url()},
+            "log_file": str(Path(rules_mod._default_log_file("review")).with_name("review.log")),
+            "max_concurrent": int(os.environ.get("KANBAN_REVIEW_MAX_CONCURRENT") or 1),
+            "max_runs": REVIEW_MAX_RUNS,
+        },
+    }
+
+
+def pr_url_for(store: Store, task: Any) -> str | None:
+    status = store.get_agent_status(task.id)
+    if status is not None and status.pr_url:
+        return status.pr_url
+    for link in task.links:
+        if link.get("type") == "pr":
+            return link["value"]
+    return None
+
+
+def review_refusal(store: Store, task: Any) -> str | None:
+    if task.archived_at:
+        return "card is archived"
+    if task.status != "testing":
+        return f"card must be in testing (is {task.status})"
+    if not pr_url_for(store, task):
+        return "card has no PR (agent status or pr link)"
+    cmds = rules_mod._commands
+    if (REVIEW_KEY, task.id) in cmds._running or cmds._is_queued(REVIEW_KEY, task.id):
+        return "a review is already queued or running for this card"
+    return None
+
+
+def submit_review(store: Store, task: Any, mode: Literal["button", "auto"]) -> str:
+    rule = review_rule()
+    ctx = {"task_id": task.id, "mode": mode,
+           "project_id": task.project_id, "title": task.title}
+    return rules_mod._submit_command(store, task.id, rule["action"], ctx, rule)

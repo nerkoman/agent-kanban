@@ -50,6 +50,7 @@ from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, normalize_status
 from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_alias
 from kanban_mcp.policy import check_agent_may_use
 from kanban_ui import __version__
+from kanban_ui.review import review_refusal, submit_review
 from kanban_ui.automation import (
     EventFeed,
     InboxWatcher,
@@ -739,6 +740,18 @@ def get_task(
     if not t:
         raise HTTPException(404, f"task {task_id} not found")
     return t.to_public()
+
+
+@app.post("/api/tasks/{task_id}/review")
+def review_task(task_id: str) -> dict[str, Any]:
+    """Start the built-in review job (agent review, then merge) for a card."""
+    t = _store.get_task(task_id, history_limit=0)
+    if not t:
+        raise HTTPException(404, f"task {task_id} not found")
+    reason = review_refusal(_store, t)
+    if reason:
+        raise HTTPException(409, reason)
+    return {"ok": True, "result": submit_review(_store, t, "button")}
 
 
 @app.get("/api/tasks/{task_id}/history")
