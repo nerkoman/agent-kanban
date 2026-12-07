@@ -73,6 +73,10 @@
           <button class="filter-chip" data-filter="needs-me" title="A worker waits on you">Needs me</button>
           <button class="filter-chip" data-filter="unassigned" title="No assignee">Unassigned</button>
         </div>
+        <button class="automerge" id="btn-automerge" role="switch" aria-checked="false" title="Testing cards with green CI are reviewed by Claude, fixed if needed, and merged.">
+          <span class="automerge__track"><span class="automerge__knob"></span></span>
+          <span class="automerge__label">Auto-merge</span>
+        </button>
         <div class="topbar__actions">
           <button class="btn btn--icon automation-toggle" id="btn-automation" title="Pause automation (rules, agent launches)" aria-label="Automation">⏸</button>
           <button class="btn btn--icon claude-auth claude-auth--unknown" id="btn-claude-auth" title="Claude CLI status" aria-label="Claude auth">
@@ -161,6 +165,13 @@
             </select>
             <input type="text" id="m-link-value" placeholder="filename or url" />
             <button class="btn btn--ghost" id="btn-add-link">+</button>
+          </div>
+        </div>
+        <div class="field" id="m-review-field" hidden>
+          <label>Review</label>
+          <div class="review-row">
+            <button class="btn" id="btn-review">Review &amp; merge</button>
+            <span class="worker__hint" id="m-review-hint"></span>
           </div>
         </div>
         <div class="field" id="m-worker-field" hidden>

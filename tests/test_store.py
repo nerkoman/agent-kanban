@@ -175,11 +175,48 @@ def test_migration_from_v4_database(tmp_path):
     try:
         t = s.get_task("T-001")
         assert t.archived_at is None and t.title == "old"
-        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "6"
+        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "7"
         s.record_rule_firing("r", "T-001", t.moved_at)
         assert s.rule_last_fired("r", "T-001", t.moved_at) is not None
     finally:
         s.close()
+
+
+def test_migration_v7_adds_auto_merge(store, tmp_path):
+    assert store._conn.execute(
+        "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "7"
+    assert store.get_project("proj").auto_merge is False
+
+    db = tmp_path / "v6.db"
+    conn = sqlite3.connect(db)
+    conn.executescript("""
+        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#F10D30', icon TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+            path TEXT, created_at TEXT NOT NULL);
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta VALUES ('schema_version', '6'), ('next_id', '1');
+        INSERT INTO projects VALUES ('p', 'P', '#000', 'P', 0, 0, NULL, '2026-01-01T00:00:00+00:00');
+    """)
+    conn.commit()
+    conn.close()
+    s = Store(db)
+    try:
+        cols = {r[1] for r in s._conn.execute("PRAGMA table_info(projects)").fetchall()}
+        assert "auto_merge" in cols
+        assert s.get_project("p").auto_merge is False
+        assert s._conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "7"
+    finally:
+        s.close()
+
+
+def test_update_project_auto_merge(store):
+    assert store.update_project("proj", auto_merge=True).auto_merge is True
+    assert store.get_project("proj").auto_merge is True
+    assert store.update_project("proj", name="X").auto_merge is True
+    assert {p.id: p.auto_merge for p in store.list_projects()}["proj"] is True
+    assert store.update_project("proj", auto_merge=False).auto_merge is False
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +289,7 @@ def test_agent_statuses_batch(store):
 def test_agent_status_migration_v6(store):
     row = store._conn.execute(
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    assert row["value"] == "6"
+    assert row["value"] == "7"
     assert store._conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name='task_agent_status'").fetchone()
     t = store.create_task("A", project_id="proj")

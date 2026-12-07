@@ -255,3 +255,13 @@ def test_projects_carry_needs_me(client):
     projects = {p["id"]: p for p in client.get("/api/projects").json()["projects"]}
     assert projects["api"]["needs_me"] >= 1
     assert all(isinstance(p["needs_me"], int) for p in projects.values())
+
+
+def test_patch_project_auto_merge(client):
+    r = client.patch("/api/projects/api", json={"auto_merge": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["auto_merge"] is True
+    projects = {p["id"]: p for p in client.get("/api/projects").json()["projects"]}
+    assert projects["api"]["auto_merge"] is True
+    r = client.patch("/api/projects/api", json={"auto_merge": False})
+    assert r.json()["auto_merge"] is False
