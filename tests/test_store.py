@@ -259,3 +259,43 @@ def test_agent_status_migration_v6(store):
     store.set_agent_status(t.id, state="working", source="s")
     store._conn.execute("DELETE FROM tasks WHERE id=?", (t.id,))
     assert store.get_agent_status(t.id) is None
+
+
+def _needs_me(store, pid):
+    return {p.id: p.needs_me for p in store.list_projects()}[pid]
+
+
+def test_needs_me_counts_question_and_approval(store):
+    store.create_project("other", "Other")
+    for state in ("question", "approval", "idle", "working"):
+        t = store.create_task(state, project_id="proj")
+        store.set_agent_status(t.id, state=state, source="s")
+    t = store.create_task("o", project_id="other")
+    store.set_agent_status(t.id, state="question", source="s")
+    assert _needs_me(store, "proj") == 2
+    assert _needs_me(store, "other") == 1
+
+
+def test_needs_me_skips_stale(store):
+    from datetime import datetime, timedelta, timezone
+
+    def ago(minutes):
+        return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(
+            timespec="seconds")
+
+    t = store.create_task("A", project_id="proj")
+    store.set_agent_status(t.id, state="question", source="s")
+    store._conn.execute(
+        "UPDATE task_agent_status SET updated_at=? WHERE task_id=?", (ago(10), t.id))
+    assert _needs_me(store, "proj") == 0
+    store._conn.execute(
+        "UPDATE task_agent_status SET updated_at=? WHERE task_id=?", (ago(4), t.id))
+    assert _needs_me(store, "proj") == 1
+
+
+def test_needs_me_skips_archived_cards(store):
+    t = store.create_task("A", project_id="proj")
+    store.set_agent_status(t.id, state="question", source="s")
+    assert _needs_me(store, "proj") == 1
+    store.archive_task(t.id)
+    assert _needs_me(store, "proj") == 0

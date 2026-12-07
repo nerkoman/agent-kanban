@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **"Needs me" badges.** The sidebar shows ❓N next to each project with
+  workers waiting on you, the "Needs me" chip shows the count for the current
+  project, and the tab title carries the total, e.g. `(3) Kanban — Project`.
+  The chip filter now ignores stale statuses.
+
 ## 0.2.0 — 2026-09-25
 
 This release comes from running the board daily with Claude Code agents for

@@ -175,6 +175,25 @@ function renderSidebar() {
 
   // sidebar collapsed state
   $("#sidebar").classList.toggle("is-collapsed", state.sidebarCollapsed);
+  updateNeedsMe();
+}
+
+function updateNeedsMe() {
+  const cur = state.projects.find(p => p.id === state.projectId);
+  const mine = cur ? (cur.needs_me || 0) : 0;
+  const chip = document.querySelector('#filters .filter-chip[data-filter="needs-me"]');
+  if (chip) {
+    chip.innerHTML = mine > 0
+      ? `Needs me <span class="filter-chip__count">❓${mine}</span>`
+      : "Needs me";
+  }
+  const total = state.projects
+    .filter(p => !p.archived)
+    .reduce((n, p) => n + (p.needs_me || 0), 0);
+  const name = (cur && cur.name) || (state.project && state.project.name);
+  if (name) {
+    document.title = `${total > 0 ? `(${total}) ` : ""}Kanban — ${name}`;
+  }
 }
 
 function projectEl(p) {
@@ -188,6 +207,7 @@ function projectEl(p) {
     <span class="proj__mark" style="background:${escapeHTML(p.color)}">${escapeHTML((p.icon || p.name[0] || "?").toUpperCase().slice(0,2))}</span>
     <span class="proj__name">${escapeHTML(p.name)}</span>
     <span class="proj__count">${p.total_tasks || 0}</span>
+    ${p.needs_me > 0 ? `<span class="proj__needs" title="${p.needs_me} worker(s) waiting on you">❓${p.needs_me}</span>` : ""}
     <button class="proj__menu" title="Edit" aria-label="Edit">⋯</button>
   `;
   a.addEventListener("click", (e) => {
@@ -214,8 +234,8 @@ function render(board) {
     state.project = board.project;
     $("#topbar-title").textContent = board.project.name;
     $("#proj-mark").style.background = board.project.color;
-    document.title = `Kanban — ${board.project.name}`;
   }
+  updateNeedsMe();
   const root = $("#board");
   root.innerHTML = "";
   let total = 0;
@@ -380,7 +400,7 @@ function matchesFilters(t) {
     if (f === "prio:high" && t.priority !== "high") return false;
     if (f === "blocked" && !t.external_blocker) return false;
     if (f === "unassigned" && t.assignee) return false;
-    if (f === "needs-me" && !(t.agent && (t.agent.state === "question" || t.agent.state === "approval"))) return false;
+    if (f === "needs-me" && !(t.agent && (t.agent.state === "question" || t.agent.state === "approval") && !agentStale(t.agent))) return false;
     if (f.startsWith("assignee:")) {
       const want = f.slice("assignee:".length);
       const have = t.assignee || "";
