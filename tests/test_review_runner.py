@@ -1,0 +1,439 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from kanban_ui.review import runner
+from kanban_ui.review.runner import run
+
+URL = "https://github.com/Gekkotron/demo/pull/7"
+
+
+def _c(bucket):
+    return [{"name": "ci", "state": bucket.upper(), "bucket": bucket}]
+
+
+def _verdict(*findings):
+    return {"is_error": False, "result": "", "_rc": 0, "_stderr": "",
+            "structured_output": {"findings": [
+                {"severity": s, "file": f, "line": 1, "summary": m} for s, f, m in findings]}}
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class Board:
+    def __init__(self, status="testing"):
+        self.card = {"id": "T-1", "status": status, "project_id": "p", "archived_at": None,
+                     "links": [{"type": "pr", "value": URL}], "agent": None}
+        self.comments, self.moves = [], []
+        self.on_task = None
+
+    def task(self, tid):
+        if self.on_task:
+            self.on_task()
+        return dict(self.card)
+
+    def project(self, pid):
+        return {"id": pid, "path": "/repo"}
+
+    def comment(self, tid, text):
+        self.comments.append(text)
+
+    def move(self, tid, to, comment, expected_from):
+        self.moves.append((to, comment, expected_from))
+        if self.card["status"] != expected_from:
+            return False
+        self.card["status"] = to
+        return True
+
+
+class Gh:
+    user = "Gekkotron"
+
+    def __init__(self):
+        self.pr_data = {"number": 7, "state": "OPEN", "isDraft": False, "headRefName": "feat",
+                        "headRefOid": "sha0", "baseRefName": "main", "mergeable": "MERGEABLE",
+                        "url": URL, "files": [{"path": "src/a.py"}]}
+        self.checks_script = [_c("pass")]
+        self.merge_script = [("ok", "")]
+        self.calls = []
+        self.merges = []
+        self.reruns = 0
+
+    def pr(self, url):
+        self.calls.append("pr")
+        return dict(self.pr_data)
+
+    def checks(self, url):
+        self.calls.append("checks")
+        s = self.checks_script
+        return s.pop(0) if len(s) > 1 else s[0]
+
+    def rerun_failed(self, url):
+        self.reruns += 1
+
+    def failed_logs(self, url):
+        return "boom log"
+
+    def merge(self, url, method, sha):
+        self.merges.append(sha)
+        s = self.merge_script
+        return s.pop(0) if len(s) > 1 else s[0]
+
+
+class Git:
+    def __init__(self, gh):
+        self.gh = gh
+        self.sha = "sha0"
+        self.checkouts, self.removed, self.pushes, self.refreshes = [], [], [], 0
+        self.push_script = [(True, "")]
+
+    def checkout(self, repo, head):
+        self.checkouts.append((repo, head))
+        return Path("/wt")
+
+    def head_sha(self, wt):
+        return self.sha
+
+    def subjects(self, wt, since):
+        return ["fix: thing"]
+
+    def push(self, wt, head):
+        self.pushes.append(self.sha)
+        s = self.push_script
+        ok = s.pop(0) if len(s) > 1 else s[0]
+        if ok[0]:
+            self.gh.pr_data["headRefOid"] = self.sha
+        return ok
+
+    def refresh(self, wt, head):
+        self.refreshes += 1
+        self.sha = self.gh.pr_data["headRefOid"]
+
+    def remove(self, repo, wt):
+        self.removed.append(wt)
+
+
+class Claude:
+    def __init__(self, git):
+        self.git = git
+        self.review_script = [_verdict()]
+        self.fix_texts = []
+        self.fix_commits = True
+        self.reviews = 0
+        self.fix_result = {"is_error": False, "result": "", "_rc": 0, "_stderr": ""}
+        self.raise_on_review = None
+
+    def review(self, wt, url, run_dir, n):
+        if self.raise_on_review:
+            raise self.raise_on_review
+        self.reviews += 1
+        s = self.review_script
+        return s.pop(0) if len(s) > 1 else s[0]
+
+    def fix(self, wt, text, run_dir, n):
+        self.fix_texts.append(text)
+        if self.fix_commits:
+            self.git.sha = f"fix{n}"
+        return self.fix_result
+
+
+class World:
+    def __init__(self, status="testing"):
+        self.board = Board(status)
+        self.gh = Gh()
+        self.git = Git(self.gh)
+        self.claude = Claude(self.git)
+        self.clock = Clock()
+
+    def run(self, mode="button"):
+        return run("T-1", mode, board=self.board, gh=self.gh, git=self.git,
+                   claude=self.claude, clock=self.clock, run_dir=Path("/run"))
+
+    @property
+    def blocked(self):
+        return [m for m in self.board.moves if m[0] == "blocked"]
+
+
+@pytest.fixture
+def w():
+    return World()
+
+
+def test_clean_review_merges_and_moves_done(w):
+    assert w.run() == 0
+    assert w.gh.merges == ["sha0"]
+    assert w.board.moves == [("done", "✅ merged #7 at sha0", "testing")]
+    assert "🔍 review round 1: clean" in w.board.comments
+    assert w.git.removed == [Path("/wt")]
+
+
+def test_findings_fix_then_merge(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug")), _verdict()]
+    w.gh.checks_script = [_c("pass")]
+    assert w.run() == 0
+    assert len(w.claude.fix_texts) == 1 and "bug" in w.claude.fix_texts[0]
+    assert w.git.pushes == ["fix1"]
+    assert w.gh.merges == ["fix1"]
+    assert any(c.startswith("🔧 fix round 1:") and "fix: thing" in c for c in w.board.comments)
+    assert w.board.card["status"] == "done"
+
+
+def test_nits_only_do_not_block(w):
+    w.claude.review_script = [_verdict(("nit", "a.py", "style"))]
+    assert w.run() == 0
+    assert w.claude.fix_texts == [] and w.gh.merges == ["sha0"]
+
+
+def test_two_rounds_then_blocked(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "still bug"))]
+    assert w.run() == 0
+    assert len(w.claude.fix_texts) == 2
+    assert w.gh.merges == []
+    (to, comment, exp), = w.blocked
+    assert exp == "testing"
+    assert comment.startswith("review: still not clean after 2 fix rounds:") and "still bug" in comment
+    assert w.git.removed
+
+
+def test_red_ci_reruns_once_before_fix(w):
+    w.gh.checks_script = [_c("fail"), _c("pending"), _c("pass")]
+    assert w.run() == 0
+    assert w.gh.reruns == 1
+    assert w.claude.fix_texts == []
+    assert w.gh.merges == ["sha0"]
+
+
+def test_red_ci_after_rerun_goes_to_fix(w):
+    w.gh.checks_script = [_c("fail")] * 5 + [_c("pass")]
+    w.claude.review_script = [_verdict()]
+    assert w.run() == 0
+    assert w.gh.reruns == 1
+    assert len(w.claude.fix_texts) == 1
+    assert "ci" in w.claude.fix_texts[0] and "boom log" in w.claude.fix_texts[0]
+
+
+def test_ci_pending_timeout_exits_75(w):
+    w.gh.checks_script = [_c("pending")]
+    assert w.run() == 75
+    assert w.gh.merges == [] and w.board.moves == []
+    assert w.clock.t >= 30 * 60
+    assert any(c.startswith("review: CI") for c in w.board.comments)
+    assert w.git.removed
+
+
+def test_ci_unknown_bucket_never_merges(w):
+    w.gh.checks_script = [[{"name": "ci", "state": "???", "bucket": "weird"}]]
+    assert w.run() == 75
+    assert w.gh.merges == []
+
+
+def test_auto_sensitive_paths_stop_before_merge(w):
+    w.gh.pr_data["files"] = [{"path": "src/a.py"}, {"path": "uv.lock"}]
+    assert w.run("auto") == 0
+    assert w.gh.merges == [] and w.board.moves == []
+    assert any(c.startswith("🛡") and "uv.lock" in c for c in w.board.comments)
+    assert w.board.card["status"] == "testing"
+
+
+def test_button_sensitive_paths_still_merge(w):
+    w.gh.pr_data["files"] = [{"path": "uv.lock"}]
+    assert w.run("button") == 0
+    assert w.gh.merges == ["sha0"] and w.board.card["status"] == "done"
+
+
+def test_card_moved_before_merge_aborts(w):
+    w.claude.review_script = [_verdict()]
+    calls = {"n": 0}
+
+    def moved():
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            w.board.card["status"] = "approved"
+    w.board.on_task = moved
+    assert w.run() == 0
+    assert w.gh.merges == []
+    assert "review: card left Testing, not merging" in w.board.comments
+    assert w.board.moves == []
+
+
+def test_head_moved_rechecks_once_then_blocks(w):
+    w.gh.merge_script = [("head_moved", "head commit changed")]
+    assert w.run() == 0
+    assert len(w.gh.merges) == 2
+    (to, comment, exp), = w.blocked
+    assert comment.startswith("review: ") and "head" in comment
+
+
+def test_head_moved_once_then_merges(w):
+    w.gh.merge_script = [("head_moved", "Head branch was modified"), ("ok", "")]
+    assert w.run() == 0
+    assert len(w.gh.merges) == 2 and w.board.card["status"] == "done"
+
+
+def test_policy_refusal_blocks(w):
+    w.gh.merge_script = [("refused", "Pull request is not mergeable: required review missing")]
+    assert w.run() == 0
+    (to, comment, exp), = w.blocked
+    assert comment.startswith("review: ") and "required review missing" in comment
+    assert len(w.gh.merges) == 1
+
+
+def test_foreign_owner_refused(w):
+    w.board.card["links"] = [{"type": "pr", "value": "https://github.com/someone/demo/pull/7"}]
+    assert w.run() == 0
+    assert w.git.checkouts == [] and w.board.moves == []
+    assert w.board.comments == ["review: refused, someone/demo is not owned by Gekkotron"]
+
+
+def test_pr_closed_mid_run_comments_only(w):
+    def close():
+        w.gh.pr_data["state"] = "MERGED"
+    w.claude.review = lambda *a: (close(), _verdict())[1]
+    assert w.run() == 0
+    assert w.gh.merges == [] and w.board.moves == []
+    assert "review: PR #7 is MERGED, nothing to do" in w.board.comments
+    assert w.git.removed
+
+
+def test_unparseable_review_blocks(w):
+    w.claude.review_script = [{"is_error": False, "result": "garbage", "_rc": 0, "_stderr": ""}]
+    assert w.run() == 0
+    (to, comment, exp), = w.blocked
+    assert comment.startswith("review: could not read the review verdict:")
+    assert w.gh.merges == []
+
+
+def test_usage_limit_exits_75(w):
+    w.claude.review_script = [{"is_error": True, "result": "Claude usage limit reached",
+                               "_rc": 1, "_stderr": ""}]
+    assert w.run() == 75
+    assert w.board.moves == [] and w.gh.merges == []
+
+
+def test_conflicting_pr_goes_to_fix_round(w):
+    w.gh.pr_data["mergeable"] = "CONFLICTING"
+    orig = w.claude.fix
+
+    def fix(wt, text, run_dir, n):
+        r = orig(wt, text, run_dir, n)
+        w.gh.pr_data["mergeable"] = "MERGEABLE"
+        return r
+    w.claude.fix = fix
+    assert w.run() == 0
+    assert "merge origin/main" in w.claude.fix_texts[0]
+    assert w.gh.merges == ["fix1"]
+
+
+def test_fix_without_commit_blocks(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
+    w.claude.fix_commits = False
+    assert w.run() == 0
+    (to, comment, exp), = w.blocked
+    assert comment == "review: fix round 1 produced no commit"
+    assert w.git.pushes == []
+
+
+def test_push_rejected_restarts_once_then_blocks(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
+    w.git.push_script = [(False, "rejected")]
+    assert w.run() == 0
+    (to, comment, exp), = w.blocked
+    assert comment.startswith("review: ")
+    assert "review: push rejected (someone pushed meanwhile); re-checking" in w.board.comments
+    assert w.gh.merges == []
+
+
+def test_whole_run_deadline_blocks(w):
+    w.claude.review = lambda *a: (setattr(w.clock, "t", 2 * 3600 + 1), _verdict(("important", "a", "b")))[1]
+    assert w.run() == 0
+    (to, comment, exp), = w.blocked
+    assert comment == "review: run exceeded 2 h"
+
+
+def test_claude_missing_blocks(w):
+    w.claude.raise_on_review = runner.ClaudeUnavailable("claude CLI not found")
+    assert w.run() == 0
+    (to, comment, exp), = w.blocked
+    assert comment == "review: claude CLI not found"
+
+
+def test_claude_timeout_blocks(w):
+    w.claude.raise_on_review = runner.ClaudeTimeout()
+    assert w.run() == 0
+    (to, comment, exp), = w.blocked
+    assert comment == "review: claude timed out"
+
+
+def test_card_not_testing_is_noop():
+    w = World(status="approved")
+    assert w.run() == 0
+    assert w.git.checkouts == [] and w.board.moves == []
+    assert w.board.comments and w.board.comments[0].startswith("review: ")
+
+
+def test_checkout_removed_on_every_path(w):
+    # success
+    w.run()
+    assert len(w.git.removed) == 1
+    # block
+    w2 = World()
+    w2.gh.merge_script = [("refused", "no")]
+    w2.run()
+    assert len(w2.git.removed) == 1
+    # exception
+    w3 = World()
+    w3.claude.review = lambda *a: (_ for _ in ()).throw(RuntimeError("kaboom"))
+    assert w3.run() == 1
+    assert len(w3.git.removed) == 1
+    assert any(c.startswith("review: runner crashed: kaboom") for c in w3.board.comments)
+
+
+# --- adapter helpers (no real gh/git/claude) -------------------------------
+
+def _gh_with(monkeypatch, results, seen=None):
+    gh = runner.Gh.__new__(runner.Gh)
+    gh.user, gh.env = "Gekkotron", {}
+    it = iter(results)
+
+    def fake(*a):
+        if seen is not None:
+            seen.append(a)
+        return next(it)
+    monkeypatch.setattr(gh, "_gh", fake, raising=False)
+    return gh
+
+
+def test_gh_merge_classification(monkeypatch):
+    seen = []
+    gh = _gh_with(monkeypatch, [
+        (0, "ok", ""),
+        (1, "", "X Pull request head commit does not match"),
+        (1, "", "GraphQL: Head branch was modified. Review and try the merge again."),
+        (1, "", "Pull request is not mergeable"),
+    ], seen)
+    assert gh.merge(URL, "merge", "abc")[0] == "ok"
+    assert seen[0] == ("pr", "merge", URL, "--merge", "--match-head-commit", "abc")
+    assert gh.merge(URL, "merge", "abc")[0] == "head_moved"
+    assert gh.merge(URL, "merge", "abc")[0] == "head_moved"
+    assert gh.merge(URL, "merge", "abc")[0] == "refused"
+    assert gh.merge(URL, "weird", "abc")[0] == "refused"
+
+
+def test_gh_checks_parses_stdout_regardless_of_rc(monkeypatch):
+    gh = _gh_with(monkeypatch, [(8, json.dumps(_c("pending")), "")])
+    assert gh.checks(URL) == _c("pending")
+    gh = _gh_with(monkeypatch, [(1, "", "no checks reported on the 'x' branch")])
+    assert gh.checks(URL) == []
+    gh = _gh_with(monkeypatch, [(1, "", "network exploded")])
+    with pytest.raises(RuntimeError):
+        gh.checks(URL)

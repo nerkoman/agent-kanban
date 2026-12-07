@@ -29,6 +29,23 @@ def test_ci_state_pending_none_success():
     assert ci_state([_c("pass"), _c("skipping")]) == "success"
 
 
+def test_ci_unknown_bucket_is_pending():
+    assert ci_state([_c("pass"), _c("weird")]) == "pending"
+    assert ci_state([_c("pass"), {"name": "x", "state": "?"}]) == "pending"
+    assert ci_state([_c("pass"), {"name": "x", "bucket": None}]) == "pending"
+    assert ci_state([_c("skipping"), _c("pass")]) == "success"
+
+
+def test_parse_verdict_line_must_be_int_and_error_never_empty():
+    base = {"severity": "nit", "file": "a", "summary": "s"}
+    for bad_line in (True, "3", 1.5):
+        v = parse_verdict(_ok([{**base, "line": bad_line}]))
+        assert v.ok and v.findings[0].line is None
+    assert parse_verdict({"result": "", "structured_output": None}).error == "no structured_output"
+    assert parse_verdict({"is_error": True, "result": ""}).error == "no structured_output"
+    assert parse_verdict({"result": None}).error == "no structured_output"
+
+
 def _ok(findings):
     return {"is_error": False, "result": "{}", "structured_output": {"findings": findings}}
 

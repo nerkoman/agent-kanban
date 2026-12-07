@@ -68,16 +68,17 @@ def review_prompt(pr_url: str, pr_number: int) -> str:
 
 
 def ci_state(checks: list[dict]) -> Literal["pending", "success", "failure", "none"]:
+    if not checks:
+        return "none"
     buckets = {c.get("bucket") for c in checks}
     if buckets & {"fail", "cancel"}:
         return "failure"
-    if "pending" in buckets:
-        return "pending"
-    return "success" if checks else "none"
+    # Fail closed: only an explicit pass/skipping counts; anything unknown is pending.
+    return "success" if buckets <= {"pass", "skipping"} else "pending"
 
 
 def parse_verdict(claude_json: dict) -> Verdict:
-    err = str(claude_json.get("result") or "")[:300]
+    err = str(claude_json.get("result") or "")[:300] or "no structured_output"
     if claude_json.get("is_error"):
         return Verdict(False, [], err)
     out = claude_json.get("structured_output")
@@ -95,7 +96,7 @@ def parse_verdict(claude_json: dict) -> Verdict:
             return Verdict(False, [], err)
         line = item.get("line")
         findings.append(Finding(item["severity"], item["file"],
-                                line if isinstance(line, int) else None, item["summary"]))
+                                line if isinstance(line, int) and not isinstance(line, bool) else None, item["summary"]))
     return Verdict(True, findings, None)
 
 
