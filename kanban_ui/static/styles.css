@@ -1533,3 +1533,48 @@ input.field--error {
 }
 
 .connect-row input { margin-top: 2px; }
+
+/* Auto-merge setting switch (header) */
+.automerge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px 0 8px;
+  margin-left: 4px;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border-top: 0; border-right: 0; border-bottom: 0;
+}
+.automerge:hover { color: var(--fg); }
+.automerge__track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--line-strong);
+  transition: background 0.12s;
+}
+.automerge__knob {
+  position: absolute;
+  top: 2px; left: 2px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--bg-app);
+  transition: transform 0.12s;
+}
+.automerge.is-on { color: var(--fg-strong); }
+.automerge.is-on .automerge__track { background: var(--red); }
+.automerge.is-on .automerge__knob { transform: translateX(12px); }
+.automerge.is-on .automerge__label::before { content: "⚡ "; }
+
+.proj__auto { font-size: 11px; line-height: 1; flex-shrink: 0; }
+.sidebar.is-collapsed .proj__auto { display: none; }
+.review-row { display: flex; align-items: center; gap: 10px; }
+.review-row .btn:disabled { opacity: .5; cursor: not-allowed; }

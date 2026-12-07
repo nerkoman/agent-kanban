@@ -179,6 +179,7 @@ function renderSidebar() {
 }
 
 function updateNeedsMe() {
+  syncAutoMerge();
   const cur = state.projects.find(p => p.id === state.projectId);
   const mine = cur ? (cur.needs_me || 0) : 0;
   const chip = document.querySelector('#filters .filter-chip[data-filter="needs-me"]');
@@ -207,6 +208,7 @@ function projectEl(p) {
     <span class="proj__mark" style="background:${escapeHTML(p.color)}">${escapeHTML((p.icon || p.name[0] || "?").toUpperCase().slice(0,2))}</span>
     <span class="proj__name">${escapeHTML(p.name)}</span>
     <span class="proj__count">${p.total_tasks || 0}</span>
+    ${p.auto_merge ? `<span class="proj__auto" title="Auto-merge on">⚡</span>` : ""}
     ${p.needs_me > 0 ? `<span class="proj__needs" title="${p.needs_me} worker(s) waiting on you">❓${p.needs_me}</span>` : ""}
     <button class="proj__menu" title="Edit" aria-label="Edit">⋯</button>
   `;
@@ -361,7 +363,7 @@ function cardEl(t) {
       ${t.priority === "high" ? `<span class="chip chip--prio-high">HIGH</span>` : ""}
       <span class="chip chip--size-${escapeHTML(t.size)}">${escapeHTML(t.size)}</span>
       ${t.assignee ? `<span class="chip chip--assignee">${escapeHTML(t.assignee)}</span>` : ""}
-      ${running ? `<span class="chip chip--running" title="Running now: ${escapeHTML(t.running.join(", "))}">▶ agent</span>` : ""}
+      ${running ? `<span class="chip chip--running" title="Running now: ${escapeHTML(t.running.join(", "))}">${t.running.includes("review") ? "🔍 review" : "▶ agent"}</span>` : ""}
       ${age ? `<span class="chip chip--age" title="In this column since ${escapeHTML(localTime(t.moved_at))}">${age}</span>` : ""}
       ${t.archived_at ? `<span class="chip chip--age" title="Archived ${escapeHTML(localTime(t.archived_at))}">archived</span>` : ""}
       ${agentChipsHTML(t.agent)}
@@ -565,6 +567,7 @@ async function openTaskModal(taskId) {
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   renderLinks(t.links);
   renderWorker(t.agent);
+  renderReview(t);
   renderHistory(t.history, t.history_total);
   $("#m-comment").value = "";
   $("#modal").hidden = false;
@@ -629,6 +632,67 @@ function renderWorker(a) {
   if (WORKER_HINT[a.state]) rows.push(`<div class="worker__hint">${WORKER_HINT[a.state]}</div>`);
   el.innerHTML = rows.join("");
   field.hidden = false;
+}
+
+function taskPrUrl(t) {
+  if (t.agent && t.agent.pr_url) return t.agent.pr_url;
+  const l = (t.links || []).find(x => x.type === "pr");
+  return l ? l.value : null;
+}
+
+function renderReview(t) {
+  const field = $("#m-review-field");
+  const btn = $("#btn-review");
+  const hint = $("#m-review-hint");
+  const hasPr = !!taskPrUrl(t);
+  field.hidden = !(t.status === "testing" && hasPr);
+  if (field.hidden) return;
+  const card = Object.values((state.board && state.board.tasks) || {}).flat().find(x => x.id === t.id);
+  const busy = !!(card && (card.running || []).includes("review"));
+  btn.disabled = busy;
+  btn.title = busy ? "A review is already running" : "Review the PR with Claude, fix if needed, and merge";
+  hint.textContent = busy ? "Review in progress…" : "";
+}
+
+async function reviewTask() {
+  const t = state.modalTask;
+  if (!t) return;
+  const btn = $("#btn-review");
+  btn.disabled = true;
+  try {
+    const r = await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/review`);
+    toast(r.result || "Review started");
+  } catch (e) {
+    let msg = e.message;
+    const m = msg.match(/^HTTP \d+: (.*)$/s);
+    if (m) {
+      try { msg = JSON.parse(m[1]).detail || msg; } catch { msg = m[1]; }
+    }
+    toast(msg, "err");
+  }
+  closeModal();
+  await loadBoard();
+}
+
+function syncAutoMerge() {
+  const btn = $("#btn-automerge");
+  if (!btn) return;
+  const cur = state.projects.find(p => p.id === state.projectId);
+  const on = !!(cur && cur.auto_merge);
+  btn.classList.toggle("is-on", on);
+  btn.setAttribute("aria-checked", on ? "true" : "false");
+  btn.hidden = !cur;
+}
+
+async function toggleAutoMerge() {
+  const cur = state.projects.find(p => p.id === state.projectId);
+  if (!cur) return;
+  try {
+    await api("PATCH", `/api/projects/${encodeURIComponent(cur.id)}`, { auto_merge: !cur.auto_merge });
+  } catch (e) {
+    toast(`Error: ${e.message}`, "err");
+  }
+  await loadProjects();
 }
 
 function renderLinks(links) {
@@ -1387,6 +1451,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("#btn-profile").addEventListener("click", toggleProfile);
   $("#btn-claude-auth").addEventListener("click", clickClaudeAuth);
   $("#btn-automation").addEventListener("click", toggleAutomation);
+  $("#btn-automerge").addEventListener("click", toggleAutoMerge);
+  $("#btn-review").addEventListener("click", reviewTask);
   $("#btn-resume-automation").addEventListener("click", toggleAutomation);
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
