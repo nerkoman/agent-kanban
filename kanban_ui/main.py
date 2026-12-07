@@ -289,6 +289,7 @@ class ProjectUpdate(BaseModel):
     icon: str | None = None
     sort_order: int | None = None
     path: str | None = None
+    auto_merge: bool | None = None
 
 
 class ProjectArchiveRequest(BaseModel):
@@ -443,6 +444,7 @@ def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
             sort_order=req.sort_order,
             # an empty string clears path in the database
             path=_normalize_path(req.path) if req.path != "" else "",
+            auto_merge=req.auto_merge,
         )
     except KeyError:
         raise HTTPException(404, f"project {project_id} not found")

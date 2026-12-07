@@ -201,6 +201,7 @@ class Project:
     task_counts: dict[str, int] = field(default_factory=dict)
     total_tasks: int = 0
     needs_me: int = 0
+    auto_merge: bool = False
 
     def to_public(self) -> dict[str, Any]:
         return asdict(self)
@@ -302,12 +303,23 @@ class Store:
             self._migrate_v4()
             self._migrate_v5()
             self._migrate_v6()
+            self._migrate_v7()
 
     def _schema_version(self) -> int:
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'"
         ).fetchone()
         return int(row["value"]) if row else 1
+
+    def _migrate_v7(self) -> None:
+        """v6 → v7: projects.auto_merge (0/1)."""
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
+        if "auto_merge" not in cols:
+            self._conn.execute(
+                "ALTER TABLE projects ADD COLUMN auto_merge INTEGER NOT NULL DEFAULT 0"
+            )
+        if self._schema_version() < 7:
+            self._conn.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
 
     def _migrate_v6(self) -> None:
         """v5 → v6: task_agent_status table (created via schema.sql,
@@ -1227,6 +1239,7 @@ class Store:
         icon: str | None = None,
         sort_order: int | None = None,
         path: str | None = None,
+        auto_merge: bool | None = None,
     ) -> Project:
         sets: list[str] = []
         params: list[Any] = []
@@ -1239,6 +1252,9 @@ class Store:
                 sets.append(f"{col} = ?")
                 # an empty string for path becomes NULL in the database
                 params.append(None if (col == "path" and val == "") else val)
+        if auto_merge is not None:
+            sets.append("auto_merge = ?")
+            params.append(1 if auto_merge else 0)
         if not sets:
             p = self.get_project(project_id)
             if p is None:
@@ -1328,6 +1344,7 @@ class Store:
             archived=bool(row["archived"]),
             created_at=row["created_at"],
             path=row["path"] if "path" in row.keys() else None,
+            auto_merge=bool(row["auto_merge"]) if "auto_merge" in row.keys() else False,
         )
 
     # ------------------------------------------------------------------
