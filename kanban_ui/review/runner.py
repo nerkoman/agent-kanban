@@ -19,6 +19,7 @@ from kanban_ui.review.adapters import (  # noqa: F401 — re-exported for caller
     ClaudeUnavailable,
     Gh,
     Git,
+    MERGE_METHODS,
 )
 
 log = logging.getLogger("kanban.review.runner")
@@ -28,8 +29,8 @@ CI_DEADLINE_SEC = 30 * 60
 RERUN_GRACE_SEC = 120
 RUN_DEADLINE_SEC = 2 * 3600
 MAX_FIX_ROUNDS = 2
+STALE_POLLS = 6
 _PUSH_RACE = re.compile(r"non-fast-forward|fetch first|rejected|stale info", re.IGNORECASE)
-MERGE_METHODS = ("merge", "squash", "rebase")
 _PR_URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)/?")
 
 
@@ -79,6 +80,7 @@ class _Run:
         self.url = ""
         self.head = ""
         self.repo_path = ""
+        self.project_id = ""
         self.wt = None
 
     # --- small helpers ---------------------------------------------------
@@ -100,11 +102,21 @@ class _Run:
             raise _Exit(0)
         return pr
 
+    def _auto_enabled(self) -> bool:
+        return bool((self.board.project(self.project_id) or {}).get("auto_merge"))
+
+    def _check_card(self) -> dict:
+        card = self.board.task(self.task_id)
+        if card["status"] != "testing" or card.get("archived_at"):
+            self.say("review: card left Testing, stopping")
+            raise _Exit(0)
+        return card
+
     def _usage_limit_check(self, out: dict) -> None:
         failed = out.get("_rc", 0) != 0 or out.get("is_error")
         text = f"{out.get('result') or ''} {out.get('_stderr') or ''}"
         if failed and core.is_usage_limit(text):
-            self.say("review: Claude usage limit reached, will retry later")
+            self.say("review: Claude usage limit reached, click Review & merge to retry")
             raise _Exit(75)
 
     # --- phases ----------------------------------------------------------
@@ -126,6 +138,10 @@ class _Run:
             repo = f"{m.group(1)}/{m.group(2)}" if m else url
             self.say(f"review: refused, {repo} is not owned by {user}")
             raise _Exit(0)
+        self.project_id = card["project_id"]
+        if self.mode == "auto" and not self._auto_enabled():
+            self.say("review: auto-merge was turned off, not merging")
+            raise _Exit(0)
         self.url = url
         pr = self._fresh_pr()
         path = (self.board.project(card["project_id"]) or {}).get("path")
@@ -134,7 +150,10 @@ class _Run:
         if self.method not in MERGE_METHODS:
             raise _Block(f"review: invalid KANBAN_MERGE_METHOD {self.method!r}")
         self.repo_path, self.head = path, pr["headRefName"]
-        self.wt = self.git.checkout(path, self.head)
+        try:
+            self.wt = self.git.checkout(path, self.head)
+        except Exception as e:
+            raise _Block(f"review: could not check out the PR branch: {str(e)[:300]}") from e
 
     def _wait_ci(self) -> tuple[str, list[dict]]:
         deadline = self.clock.now() + CI_DEADLINE_SEC
@@ -167,7 +186,7 @@ class _Run:
             if state in ("success", "none"):
                 return state, checks
             if self.clock.now() >= deadline:
-                self.say("review: CI still pending after 30 min, will retry later")
+                self.say("review: CI still pending after 30 min, click Review & merge to retry")
                 raise _Exit(75)
             self.clock.sleep(POLL_SEC)
 
@@ -186,6 +205,7 @@ class _Run:
         if out.get("_rc", 0) != 0 or out.get("is_error"):
             raise _Block(f"review: fix round {n} failed: {str(out.get('result') or '')[:300]}")
         subjects = self.git.subjects(self.wt, old)
+        self._check_card()
         ok, msg = self.git.push(self.wt, self.head)
         if ok:
             self.say("\n".join([f"🔧 fix round {n}:", *subjects]))
@@ -208,7 +228,12 @@ class _Run:
         method = self.method
         while True:
             self._check_deadline()
+            self._check_card()
             pr = self._fresh_pr()
+            if pr.get("mergeable") == "CONFLICTING" and pr["headRefOid"] != self.git.head_sha(self.wt):
+                pr = self._settle_pr(pr)
+                if pr is None:
+                    continue
             if pr.get("mergeable") == "CONFLICTING":
                 base = pr["baseRefName"]
                 self._fix_round(
@@ -239,6 +264,20 @@ class _Run:
             if self._merge(reviewed, method):
                 return
 
+    def _settle_pr(self, pr: dict) -> dict | None:
+        """Mergeability of a PR whose head differs from ours is stale: poll, bounded.
+
+        Returns the refreshed PR once its head matches ours, or None after re-syncing our
+        checkout to a head that moved under us."""
+        sha = self.git.head_sha(self.wt)
+        for _ in range(STALE_POLLS):
+            self.clock.sleep(POLL_SEC)
+            pr = self._fresh_pr()
+            if pr["headRefOid"] == sha:
+                return pr
+        self.git.refresh(self.wt, self.head)
+        return None
+
     def _ci_failure_text(self, checks: list[dict]) -> str:
         names = ", ".join(c.get("name", "?") for c in checks if c.get("bucket") in ("fail", "cancel"))
         try:
@@ -257,7 +296,8 @@ class _Run:
             return False
         checks = self.gh.checks(self.url)
         state = core.ci_state(checks)
-        if state != "success" and not (state == "none" and not self.had_checks):
+        none_ok = self.mode != "auto" and not self.had_checks
+        if state != "success" and not (state == "none" and none_ok):
             self._head_moved(f"CI is no longer green ({state}) after the review")
             return False
         if self.mode == "auto":
@@ -273,6 +313,9 @@ class _Run:
                 self.say(f"🛡 reviewed and green, but it touches {what}: "
                          "needs your merge (click Review & merge)")
                 return True
+        if self.mode == "auto" and not self._auto_enabled():
+            self.say("review: auto-merge was turned off, not merging")
+            return True
         card = self.board.task(self.task_id)
         if card["status"] != "testing" or card.get("archived_at"):
             self.say("review: card left Testing, not merging")

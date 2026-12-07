@@ -39,6 +39,7 @@ class Board:
                      "links": [{"type": "pr", "value": URL}], "agent": None}
         self.comments, self.moves = [], []
         self.on_task = None
+        self.auto_merge = True
 
     def task(self, tid):
         if self.on_task:
@@ -46,7 +47,7 @@ class Board:
         return dict(self.card)
 
     def project(self, pid):
-        return {"id": pid, "path": "/repo"}
+        return {"id": pid, "path": "/repo", "auto_merge": self.auto_merge}
 
     def comment(self, tid, text):
         self.comments.append(text)
@@ -255,14 +256,12 @@ def test_button_sensitive_paths_still_merge(w):
 
 
 def test_card_moved_before_merge_aborts(w):
-    w.claude.review_script = [_verdict()]
-    calls = {"n": 0}
+    orig = w.claude.review
 
-    def moved():
-        calls["n"] += 1
-        if calls["n"] >= 2:
-            w.board.card["status"] = "approved"
-    w.board.on_task = moved
+    def review(*a):
+        w.board.card["status"] = "approved"
+        return orig(*a)
+    w.claude.review = review
     assert w.run() == 0
     assert w.gh.merges == []
     assert "review: card left Testing, not merging" in w.board.comments
@@ -461,13 +460,12 @@ def test_invalid_merge_method_blocks_before_review(w, monkeypatch):
 
 
 def test_archived_before_merge_aborts(w):
-    calls = {"n": 0}
+    orig = w.claude.review
 
-    def archive():
-        calls["n"] += 1
-        if calls["n"] >= 2:
-            w.board.card["archived_at"] = "2026-01-01"
-    w.board.on_task = archive
+    def review(*a):
+        w.board.card["archived_at"] = "2026-01-01"
+        return orig(*a)
+    w.claude.review = review
     assert w.run() == 0
     assert w.gh.merges == []
 
@@ -552,3 +550,152 @@ def test_gh_checks_parses_stdout_regardless_of_rc(monkeypatch):
     gh = _gh_with(monkeypatch, [(1, "", "network exploded")])
     with pytest.raises(RuntimeError):
         gh.checks(URL)
+
+
+# --- final review fixes -----------------------------------------------------
+
+def test_auto_off_at_start_does_not_run(w):
+    w.board.auto_merge = False
+    assert w.run("auto") == 0
+    assert w.git.checkouts == [] and w.gh.merges == [] and w.board.moves == []
+    assert "review: auto-merge was turned off, not merging" in w.board.comments
+
+
+def test_auto_turned_off_before_merge(w):
+    orig = w.claude.review
+
+    def review(*a):
+        w.board.auto_merge = False
+        return orig(*a)
+    w.claude.review = review
+    assert w.run("auto") == 0
+    assert w.gh.merges == [] and w.board.moves == []
+    assert "review: auto-merge was turned off, not merging" in w.board.comments
+    assert w.board.card["status"] == "testing"
+
+
+def test_button_ignores_auto_merge_flag(w):
+    w.board.auto_merge = False
+    assert w.run("button") == 0
+    assert w.gh.merges == ["sha0"]
+
+
+def test_card_left_testing_before_fix_push_pushes_nothing(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
+    orig = w.claude.fix
+
+    def fix(*a):
+        w.board.card["status"] = "approved"
+        return orig(*a)
+    w.claude.fix = fix
+    assert w.run() == 0
+    assert w.git.pushes == [] and w.gh.merges == [] and w.board.moves == []
+    assert "review: card left Testing, stopping" in w.board.comments
+
+
+def test_card_left_testing_stops_loop_top(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug")), _verdict()]
+    orig = w.claude.fix
+
+    def fix(*a):
+        r = orig(*a)
+        w.board.card["archived_at"] = "2026-01-01"
+        return r
+    w.claude.fix = fix
+    w.run()
+    # the push after the fix is already guarded; nothing else must run afterwards
+    assert w.git.pushes == [] and w.gh.merges == []
+    assert "review: card left Testing, stopping" in w.board.comments
+
+
+def test_exit_75_comments_point_to_the_button(w):
+    w.gh.checks_script = [_c("pending")]
+    assert w.run() == 75
+    assert any("click Review & merge to retry" in c for c in w.board.comments)
+    w2 = World()
+    w2.claude.review_script = [{"is_error": True, "result": "Claude usage limit reached",
+                                "_rc": 1, "_stderr": ""}]
+    assert w2.run() == 75
+    assert any("click Review & merge to retry" in c for c in w2.board.comments)
+    assert not any("will retry later" in c for c in w.board.comments + w2.board.comments)
+
+
+def test_stale_conflicting_after_push_does_not_fix(w):
+    w.git.sha = "sha1"
+    w.gh.pr_data.update(mergeable="CONFLICTING", headRefOid="sha0")
+    orig = w.clock.sleep
+
+    def sleep(s):
+        orig(s)
+        w.gh.pr_data.update(mergeable="MERGEABLE", headRefOid="sha1")
+    w.clock.sleep = sleep
+    assert w.run() == 0
+    assert w.claude.fix_texts == []
+    assert w.gh.merges == ["sha1"]
+
+
+def test_rebase_method_blocks_at_start(w, monkeypatch):
+    monkeypatch.setenv("KANBAN_MERGE_METHOD", "rebase")
+    assert w.run() == 0
+    (_, comment, _), = w.blocked
+    assert "rebase" in comment
+    assert w.claude.reviews == 0 and w.gh.merges == []
+
+
+def test_single_merge_methods_tuple():
+    from kanban_ui.review import adapters
+    assert adapters.MERGE_METHODS == ("merge", "squash")
+    assert runner.MERGE_METHODS is adapters.MERGE_METHODS
+
+
+def test_auto_requires_success_not_none_before_merge(w):
+    w.gh.checks_script = [[]]
+    assert w.run("auto") == 0
+    assert w.gh.merges == []
+
+
+def test_button_allows_none_checks_before_merge():
+    w = World()
+    w.gh.checks_script = [[]]
+    assert w.run("button") == 0
+    assert w.gh.merges == ["sha0"]
+
+
+def test_checkout_failure_is_a_clean_block(w):
+    def boom(repo, head):
+        raise RuntimeError("git fetch failed: fatal: 'origin' does not appear to be a git repository" + "x" * 400)
+    w.git.checkout = boom
+    assert w.run() == 0
+    (_, comment, _), = w.blocked
+    assert comment.startswith("review: could not check out the PR branch: git fetch failed")
+    assert len(comment) <= len("review: could not check out the PR branch: ") + 300
+    assert not any("crashed" in c for c in w.board.comments)
+
+
+def test_main_start_failure_comments_and_exits_1(monkeypatch, tmp_path):
+    from kanban_ui.review import __main__ as m
+    monkeypatch.setenv("KANBAN_RUNS_DIR", str(tmp_path))
+    seen = []
+
+    class FakeBoard:
+        def comment(self, tid, text):
+            seen.append((tid, text))
+
+    def bad_gh():
+        raise RuntimeError("no gh token")
+    monkeypatch.setattr(m, "Gh", bad_gh)
+    monkeypatch.setattr(m, "Board", FakeBoard)
+    assert m.main(["x", "T-1", "button"]) == 1
+    assert seen == [("T-1", "review: could not start: no gh token")]
+
+
+def test_main_start_failure_swallows_comment_error(monkeypatch, tmp_path):
+    from kanban_ui.review import __main__ as m
+    monkeypatch.setenv("KANBAN_RUNS_DIR", str(tmp_path))
+
+    class FakeBoard:
+        def comment(self, tid, text):
+            raise OSError("board down")
+    monkeypatch.setattr(m, "Gh", lambda: (_ for _ in ()).throw(RuntimeError("x")))
+    monkeypatch.setattr(m, "Board", FakeBoard)
+    assert m.main(["x", "T-1", "auto"]) == 1

@@ -27,8 +27,12 @@ def main(argv: list[str]) -> int:
         gh = Gh()
         return run(task_id, mode, board=Board(), gh=gh, git=Git(run_dir, gh.env),
                    claude=Claude(gh.env), clock=RealClock(), run_dir=run_dir)
-    except Exception:
+    except Exception as e:
         log.exception("review runner could not run")
+        try:
+            Board().comment(task_id, f"review: could not start: {e}")
+        except Exception:
+            log.exception("could not report the failed start")
         return 1
 
 

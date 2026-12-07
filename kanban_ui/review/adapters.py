@@ -19,7 +19,7 @@ from kanban_ui.review import core
 log = logging.getLogger("kanban.review.runner")
 
 CLAUDE_TIMEOUT_SEC = 30 * 60
-MERGE_METHODS = ("merge", "squash", "rebase")
+MERGE_METHODS = ("merge", "squash")  # never rebase
 _NO_CHECKS = re.compile(r"no checks reported", re.IGNORECASE)
 _HEAD_MOVED = re.compile(r"head branch was modified|head commit", re.IGNORECASE)
 DENIED = ("Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(git rebase:*)")
