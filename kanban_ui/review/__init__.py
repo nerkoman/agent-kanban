@@ -6,6 +6,7 @@ The job is submitted through the same CommandRunner as rules.json commands
 """
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from typing import Any, Literal
@@ -13,7 +14,10 @@ from typing import Any, Literal
 from kanban_store import Store
 from kanban_ui.automation import rules as rules_mod
 
+log = logging.getLogger("kanban.review")
+
 REVIEW_KEY = "builtin:review"
+AUTO_KEY = "builtin:review-auto"
 REVIEW_MAX_RUNS = 3
 
 
@@ -68,3 +72,33 @@ def submit_review(store: Store, task: Any, mode: Literal["button", "auto"]) -> s
     ctx = {"task_id": task.id, "mode": mode,
            "project_id": task.project_id, "title": task.title}
     return rules_mod._submit_command(store, task.id, rule["action"], ctx, rule)
+
+
+def maybe_auto_review(store: Store, task_id: str) -> str | None:
+    """Submit an ``auto`` review when the project opted in and CI is green.
+
+    Fires at most once per stay in Testing (anchored on ``moved_at``). Must run
+    on the event loop (it starts the job). Never raises.
+    """
+    try:
+        task = store.get_task(task_id, history_limit=0)
+        if task is None or task.status != "testing" or task.archived_at:
+            return None
+        project = store.get_project(task.project_id)
+        if project is None or not project.auto_merge:
+            return None
+        if rules_mod._status.get("paused"):
+            return None
+        status = store.get_agent_status(task.id)
+        if status is None or status.ci != "success":
+            return None
+        if review_refusal(store, task) is not None:
+            return None
+        if store.rule_last_fired(AUTO_KEY, task.id, task.moved_at):
+            return None
+        result = submit_review(store, task, "auto")
+        store.record_rule_firing(AUTO_KEY, task.id, task.moved_at)
+        return result
+    except Exception:  # noqa: BLE001 — a trigger must never break its caller
+        log.exception("auto review failed for %s", task_id)
+        return None

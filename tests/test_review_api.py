@@ -117,3 +117,109 @@ def test_review_real_start_path(client, monkeypatch):
         assert main._store.command_runs(REVIEW_KEY, t.id) == 1
     finally:
         rules_mod._commands._running.pop((REVIEW_KEY, t.id), None)
+
+
+# ---- auto-merge trigger ----------------------------------------------------
+
+import itertools
+
+from .conftest import wait_until
+
+_pids = itertools.count()
+PR = "https://github.com/o/r/pull/9"
+
+
+@pytest.fixture
+def auto_project(client):
+    pid = f"rva{next(_pids)}"
+    main._store.create_project(pid, pid.upper())
+    main._store.update_project(pid, auto_merge=True)
+    return pid
+
+
+def _auto_card(pid, status="testing"):
+    return main._store.create_task("auto me", project_id=pid, status=status)
+
+
+def _put_status(client, task_id, ci="success", pr=PR):
+    r = client.put(f"/api/tasks/{task_id}/agent-status",
+                   json={"state": "working", "pr_url": pr, "ci": ci})
+    assert r.status_code == 200, r.text
+
+
+def _finish(started):
+    for k in [k for k in rules_mod._commands._running if k[0] == REVIEW_KEY]:
+        rules_mod._commands._running.pop(k)
+    started.clear()
+
+
+def test_auto_fires_on_ci_success(client, started, auto_project):
+    t = _auto_card(auto_project)
+    _put_status(client, t.id, ci="pending")
+    assert started == []
+    _put_status(client, t.id)
+    assert [j["key"] for j in started] == [REVIEW_KEY]
+    assert started[0]["args"][-2:] == [t.id, "auto"]
+
+
+def test_auto_fires_once_per_stay(client, started, auto_project):
+    t = _auto_card(auto_project)
+    _put_status(client, t.id)
+    assert len(started) == 1
+    _finish(started)
+    _put_status(client, t.id)
+    assert started == []
+    main._store.move_task(t.id, "in_progress", actor="test")
+    main._store.move_task(t.id, "testing", actor="test")
+    _put_status(client, t.id)
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("case", ["off", "paused", "pending", "none"])
+def test_auto_not_when_off_paused_or_not_green(client, started, auto_project, case):
+    t = _auto_card(auto_project)
+    ci = case if case in ("pending", "none") else "success"
+    if case == "off":
+        main._store.update_project(auto_project, auto_merge=False)
+    prev = rules_mod._status.get("paused")
+    if case == "paused":
+        rules_mod._status["paused"] = True
+    try:
+        _put_status(client, t.id, ci=ci)
+    finally:
+        rules_mod._status["paused"] = prev
+    assert started == []
+
+
+def test_auto_on_move_into_testing(client, started, auto_project):
+    t = _auto_card(auto_project, status="in_progress")
+    _put_status(client, t.id)
+    assert started == []
+    main._store.move_task(t.id, "testing", actor="test")
+    assert wait_until(lambda: len(started) == 1)
+    assert started[0]["args"][-2:] == [t.id, "auto"]
+
+
+def test_enabling_auto_picks_up_ready_cards(client, started, auto_project):
+    main._store.update_project(auto_project, auto_merge=False)
+    a, b = _auto_card(auto_project), _auto_card(auto_project)
+    for t in (a, b):
+        _put_status(client, t.id)
+    assert started == []
+    r = client.patch(f"/api/projects/{auto_project}", json={"auto_merge": True})
+    assert r.status_code == 200
+    assert sorted(j["task_id"] for j in started) == sorted([a.id, b.id])
+
+
+def test_auto_real_start_path(client, monkeypatch, auto_project):
+    """Unmocked _start from the async handlers; only the process body is stubbed."""
+    async def fake_run(self, job):
+        return None
+
+    monkeypatch.setattr(rules_mod.CommandRunner, "_run", fake_run)
+    t = _auto_card(auto_project)
+    try:
+        _put_status(client, t.id)
+        assert main._store.command_runs(REVIEW_KEY, t.id) == 1
+    finally:
+        rules_mod._commands._running.pop((REVIEW_KEY, t.id), None)

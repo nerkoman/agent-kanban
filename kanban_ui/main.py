@@ -50,7 +50,7 @@ from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, normalize_status
 from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_alias
 from kanban_mcp.policy import check_agent_may_use
 from kanban_ui import __version__
-from kanban_ui.review import review_refusal, submit_review
+from kanban_ui.review import maybe_auto_review, review_refusal, submit_review
 from kanban_ui.automation import (
     EventFeed,
     InboxWatcher,
@@ -435,7 +435,8 @@ def create_project(req: ProjectCreate) -> dict[str, Any]:
 
 
 @app.patch("/api/projects/{project_id}")
-def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
+async def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
+    before = _store.get_project(project_id)
     try:
         p = _store.update_project(
             project_id,
@@ -449,6 +450,9 @@ def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
         )
     except KeyError:
         raise HTTPException(404, f"project {project_id} not found")
+    if p.auto_merge and before is not None and not before.auto_merge:
+        for t in _store.list_tasks(status="testing", project_id=project_id):
+            maybe_auto_review(_store, t.id)
     return p.to_public()
 
 
@@ -899,7 +903,7 @@ def add_comment(
 
 
 @app.put("/api/tasks/{task_id}/agent-status")
-def put_agent_status(
+async def put_agent_status(
     task_id: str, req: AgentStatusIn, x_kanban_actor: str | None = Header(None),
     x_kanban_via: str | None = Header(None, include_in_schema=False),
 ) -> dict[str, Any]:
@@ -915,6 +919,7 @@ def put_agent_status(
         raise HTTPException(404, f"task {task_id} not found")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    maybe_auto_review(_store, task_id)
     return asdict(st)
 
 

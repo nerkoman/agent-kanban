@@ -141,8 +141,13 @@ class EventFeed:
             _status["dispatched_total"] += 1
             return
         await emit_event(event, payload)
+        # Imported here: kanban_ui.review imports the automation package.
+        from kanban_ui.review import maybe_auto_review
+
         if event == "task_moved":
             emit_rule_event("task_moved", payload)
+            if row.to_status == "testing":
+                maybe_auto_review(self.store, row.task_id)
         elif event == "task_created":
             # A card created straight into a column has "arrived" there just
             # like a moved one: rules on to_status must see it (a task an
@@ -151,6 +156,8 @@ class EventFeed:
                 **payload, "from_status": None, "to_status": row.to_status,
                 "comment": None,
             })
+            if row.to_status == "testing":
+                maybe_auto_review(self.store, row.task_id)
         _status["dispatched_total"] += 1
         _status["last_event_at"] = row.ts
 
