@@ -18,6 +18,7 @@
 - At most 2 fix rounds per run. Only `important` findings block; nits are comments.
 - Timeouts: CI wait 30 min, each Claude call 30 min, whole run 2 h.
 - Git identity `Gekkotron <60887050+Gekkotron@users.noreply.github.com>` (env `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL`); `GH_TOKEN=$(gh auth token -u $KANBAN_GH_USER)`, default user `Gekkotron`. Only PRs whose repo owner == `KANBAN_GH_USER`.
+- Review: a direct prompt with `--json-schema` (see Task 0 findings), NOT `/code-review` (findings lost headless).
 - Merge: `gh pr merge <n> --<KANBAN_MERGE_METHOD default merge> --match-head-commit <sha>`. Never `--admin`, `--auto`, `--force`, `--delete-branch`, rebase, or pushes to the base branch.
 - Exit codes: 0 done (outcome on the card), 75 temporary (usage limit, CI still pending), 1 runner could not run.
 - Run folder: `$KANBAN_RUNS_DIR` (default `~/Library/Logs/agent-kanban/runs`) `/<T-id>/review-<UTC ts>/`.
@@ -44,7 +45,21 @@ Throwaway, no product code. Goal: settle the exact `claude -p` invocation Task 5
 - [ ] **Step 2:** Record in this plan, under "Spike findings" below: does the skill run headless; which flag gives a reliable machine-readable verdict (structured output field vs a final fenced JSON block in `result`); exact allow-list needed; typical duration and cost.
 - [ ] **Step 3:** Pick the verdict contract for `core.parse_verdict` (Task 4) from that and write it here. Commit the plan update: `git commit -m "docs(plan): review spike findings"`.
 
-**Spike findings:** _(filled in by Step 2)_
+**Spike findings (2026-12-07, Nidoo-app #76, claude 2.1.337, launchd-like `env -i`):**
+
+- **`/code-review` is unusable headless.** Under `-p` it runs as a *local command*. The output JSON has `local_command: "code_review"`, `result: "Command completed"` and `num_turns: 0`; the findings are not returned anywhere (not in `result`, not in the transcript), and `--json-schema` is ignored. It took 7.5 min and cost $3.24. **Ruling: replace `/code-review high` with a direct review prompt** (below) that uses the same rubric. The spec left "how to get a structured verdict" to the builder; the gate semantics (only `important` blocks) are unchanged.
+- **The direct prompt plus `--json-schema` works.** It reviewed in 14 turns, 168 s, $2.27. The verdict is in the top-level **`structured_output`** field (`result` holds the same JSON as a string). Allowed tools: `Bash Read Grep Glob`, with no permission denials.
+- **The login trap.** Without `USER`/`LOGNAME`/`TMPDIR` in the environment, claude answers `result: "Not logged in · Please run /login"` with **`is_error: false`**, rc 0 and no `structured_output`. A missing `structured_output` must therefore be an error, never "clean". The runner passes `USER`, `LOGNAME` and `TMPDIR` through (launchd sets them).
+- **The `claude` binary:** `~/.local/bin/claude` (symlink into `~/.local/share/claude/versions/`). The `claude` on an interactive PATH may be a super.engineering wrapper: resolve it like `launch-claude.sh` (`CLAUDE_BIN`, then `~/.local/bin/claude`, then PATH, then the app bundle).
+
+**Verdict contract (Task 4 `parse_verdict`, Task 5 `Claude.review`):**
+
+- Schema passed with `--json-schema`:
+  `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["severity","file","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":["integer","null"]},"summary":{"type":"string"}}}}}}`
+- `parse_verdict(d)`: `d.get("is_error")` → error; `d.get("structured_output")` missing or not a dict, or `findings` not a list, or any item lacking `severity ∈ {important, nit}`/`file`/`summary` → error (`error` = the first 300 chars of `d.get("result")`). Otherwise `ok=True`.
+- Review prompt (fill `<url>`, `<n>`): "Review pull request <url> for correctness bugs before it is merged. The PR head is checked out in the current directory; read the diff with `gh pr diff <n>` and read the surrounding code as needed. Look for real defects: logic errors, broken edge cases, crashes, races, data loss, security problems, and violations of the repo's CLAUDE.md rules. Verify each finding against the code before reporting it. Report every finding in the structured output: severity 'important' for a bug that must be fixed before merge, 'nit' for anything else (style, minor cleanups). An empty findings list means the PR is clean. Do not edit any file and do not post anything to GitHub."
+- Review flags: `--output-format json --json-schema <schema> --permission-mode dontAsk --allowedTools Bash Read Grep Glob` (+ `--model $KANBAN_REVIEW_MODEL` if set). Fix flags: the same without `--json-schema`, with `--allowedTools Bash Read Edit Write Grep Glob`.
+- Cost: about $2–3 and 3 min per review, so a two-round run is about $10. This is why `max_concurrent` stays 1.
 
 ---
 
