@@ -122,6 +122,9 @@ def test_review_real_start_path(client, monkeypatch):
 # ---- auto-merge trigger ----------------------------------------------------
 
 import itertools
+import os
+import time
+from pathlib import Path
 
 from .conftest import wait_until
 
@@ -169,6 +172,7 @@ def test_auto_fires_once_per_stay(client, started, auto_project):
     _finish(started)
     _put_status(client, t.id)
     assert started == []
+    time.sleep(1.1)  # moved_at has one-second resolution
     main._store.move_task(t.id, "in_progress", actor="test")
     main._store.move_task(t.id, "testing", actor="test")
     _put_status(client, t.id)
@@ -181,13 +185,16 @@ def test_auto_not_when_off_paused_or_not_green(client, started, auto_project, ca
     ci = case if case in ("pending", "none") else "success"
     if case == "off":
         main._store.update_project(auto_project, auto_merge=False)
-    prev = rules_mod._status.get("paused")
+    rules_file = Path(os.environ["KANBAN_RULES_FILE"])
     if case == "paused":
-        rules_mod._status["paused"] = True
+        client.post("/api/automation/pause", json={"paused": True})
     try:
         _put_status(client, t.id, ci=ci)
+        # let the event feed drain while the flag is still set
+        assert wait_until(lambda: main._feed.cursor == main._store.max_history_id())
     finally:
-        rules_mod._status["paused"] = prev
+        rules_file.unlink(missing_ok=True)
+        rules_mod._status["paused"] = False
     assert started == []
 
 
@@ -208,7 +215,10 @@ def test_enabling_auto_picks_up_ready_cards(client, started, auto_project):
     assert started == []
     r = client.patch(f"/api/projects/{auto_project}", json={"auto_merge": True})
     assert r.status_code == 200
-    assert sorted(j["task_id"] for j in started) == sorted([a.id, b.id])
+    # the concurrency cap queues the second job: one started, one persisted
+    queued = [j["task_id"] for j in main._store.list_command_jobs()
+              if j["rule_key"] == REVIEW_KEY and j["state"] == "queued"]
+    assert sorted([j["task_id"] for j in started] + queued) == sorted([a.id, b.id])
 
 
 def test_auto_real_start_path(client, monkeypatch, auto_project):
