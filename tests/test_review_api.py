@@ -1,12 +1,19 @@
 """POST /api/tasks/{id}/review and the built-in review job."""
 from __future__ import annotations
 
+import itertools
+import os
+import time
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
 from kanban_ui import main
 from kanban_ui.automation import rules as rules_mod
 from kanban_ui.review import REVIEW_KEY, review_rule
+
+from .conftest import wait_until
 
 
 @pytest.fixture(scope="module")
@@ -121,13 +128,6 @@ def test_review_real_start_path(client, monkeypatch):
 
 # ---- auto-merge trigger ----------------------------------------------------
 
-import itertools
-import os
-import time
-from pathlib import Path
-
-from .conftest import wait_until
-
 _pids = itertools.count()
 PR = "https://github.com/o/r/pull/9"
 
@@ -233,3 +233,13 @@ def test_auto_real_start_path(client, monkeypatch, auto_project):
         assert main._store.command_runs(REVIEW_KEY, t.id) == 1
     finally:
         rules_mod._commands._running.pop((REVIEW_KEY, t.id), None)
+
+
+def test_auto_needs_a_pr(client, started, auto_project):
+    t = _auto_card(auto_project)
+    r = client.put(f"/api/tasks/{t.id}/agent-status", json={"state": "working", "ci": "success"})
+    assert r.status_code == 200
+    assert started == []
+    assert main._store.rule_last_fired("builtin:review-auto", t.id, t.moved_at) is None
+    _put_status(client, t.id)
+    assert len(started) == 1

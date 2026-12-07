@@ -78,7 +78,9 @@ def maybe_auto_review(store: Store, task_id: str) -> str | None:
     """Submit an ``auto`` review when the project opted in and CI is green.
 
     Fires at most once per stay in Testing (anchored on ``moved_at``). Must run
-    on the event loop (it starts the job). Never raises.
+    on the event loop (it starts the job). Never raises. ``moved_at`` has
+    1-second resolution, so leaving and re-entering Testing within the same
+    second counts as the same stay.
     """
     try:
         task = store.get_task(task_id, history_limit=0)
@@ -90,7 +92,7 @@ def maybe_auto_review(store: Store, task_id: str) -> str | None:
         if rules_mod._status.get("paused"):
             return None
         status = store.get_agent_status(task.id)
-        if status is None or status.ci != "success":
+        if status is None or status.ci != "success" or not pr_url_for(store, task):
             return None
         if review_refusal(store, task) is not None:
             return None
