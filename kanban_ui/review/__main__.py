@@ -25,7 +25,7 @@ def main(argv: list[str]) -> int:
         handlers=[logging.FileHandler(run_dir / "runner.log"), logging.StreamHandler()])
     try:
         gh = Gh()
-        return run(task_id, mode, board=Board(), gh=gh, git=Git(run_dir),
+        return run(task_id, mode, board=Board(), gh=gh, git=Git(run_dir, gh.env),
                    claude=Claude(gh.env), clock=RealClock(), run_dir=run_dir)
     except Exception:
         log.exception("review runner could not run")

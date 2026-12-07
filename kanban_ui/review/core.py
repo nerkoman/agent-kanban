@@ -33,7 +33,7 @@ SENSITIVE_PATTERNS = [
 _USAGE_LIMIT = re.compile(
     r"usage limit reached|hit your [a-z0-9 -]*limit|limit will reset"
     r"|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 

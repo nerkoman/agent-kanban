@@ -1,4 +1,7 @@
+import io
 import json
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -199,7 +202,7 @@ def test_two_rounds_then_blocked(w):
     assert w.run() == 0
     assert len(w.claude.fix_texts) == 2
     assert w.gh.merges == []
-    (to, comment, exp), = w.blocked
+    (_, comment, exp), = w.blocked
     assert exp == "testing"
     assert comment.startswith("review: still not clean after 2 fix rounds:") and "still bug" in comment
     assert w.git.removed
@@ -270,7 +273,7 @@ def test_head_moved_rechecks_once_then_blocks(w):
     w.gh.merge_script = [("head_moved", "head commit changed")]
     assert w.run() == 0
     assert len(w.gh.merges) == 2
-    (to, comment, exp), = w.blocked
+    (_, comment, _), = w.blocked
     assert comment.startswith("review: ") and "head" in comment
 
 
@@ -283,7 +286,7 @@ def test_head_moved_once_then_merges(w):
 def test_policy_refusal_blocks(w):
     w.gh.merge_script = [("refused", "Pull request is not mergeable: required review missing")]
     assert w.run() == 0
-    (to, comment, exp), = w.blocked
+    (_, comment, _), = w.blocked
     assert comment.startswith("review: ") and "required review missing" in comment
     assert len(w.gh.merges) == 1
 
@@ -308,7 +311,7 @@ def test_pr_closed_mid_run_comments_only(w):
 def test_unparseable_review_blocks(w):
     w.claude.review_script = [{"is_error": False, "result": "garbage", "_rc": 0, "_stderr": ""}]
     assert w.run() == 0
-    (to, comment, exp), = w.blocked
+    (_, comment, _), = w.blocked
     assert comment.startswith("review: could not read the review verdict:")
     assert w.gh.merges == []
 
@@ -338,7 +341,7 @@ def test_fix_without_commit_blocks(w):
     w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
     w.claude.fix_commits = False
     assert w.run() == 0
-    (to, comment, exp), = w.blocked
+    (_, comment, _), = w.blocked
     assert comment == "review: fix round 1 produced no commit"
     assert w.git.pushes == []
 
@@ -347,7 +350,7 @@ def test_push_rejected_restarts_once_then_blocks(w):
     w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
     w.git.push_script = [(False, "rejected")]
     assert w.run() == 0
-    (to, comment, exp), = w.blocked
+    (_, comment, _), = w.blocked
     assert comment.startswith("review: ")
     assert "review: push rejected (someone pushed meanwhile); re-checking" in w.board.comments
     assert w.gh.merges == []
@@ -356,21 +359,21 @@ def test_push_rejected_restarts_once_then_blocks(w):
 def test_whole_run_deadline_blocks(w):
     w.claude.review = lambda *a: (setattr(w.clock, "t", 2 * 3600 + 1), _verdict(("important", "a", "b")))[1]
     assert w.run() == 0
-    (to, comment, exp), = w.blocked
+    (_, comment, _), = w.blocked
     assert comment == "review: run exceeded 2 h"
 
 
 def test_claude_missing_blocks(w):
     w.claude.raise_on_review = runner.ClaudeUnavailable("claude CLI not found")
     assert w.run() == 0
-    (to, comment, exp), = w.blocked
+    (_, comment, _), = w.blocked
     assert comment == "review: claude CLI not found"
 
 
 def test_claude_timeout_blocks(w):
     w.claude.raise_on_review = runner.ClaudeTimeout()
     assert w.run() == 0
-    (to, comment, exp), = w.blocked
+    (_, comment, _), = w.blocked
     assert comment == "review: claude timed out"
 
 
@@ -396,6 +399,118 @@ def test_checkout_removed_on_every_path(w):
     assert w3.run() == 1
     assert len(w3.git.removed) == 1
     assert any(c.startswith("review: runner crashed: kaboom") for c in w3.board.comments)
+
+
+def test_push_failure_other_than_race_blocks(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
+    w.git.push_script = [(False, "fatal: Authentication failed for https://github.com/x")]
+    assert w.run() == 0
+    (_, comment, _), = w.blocked
+    assert comment.startswith("review: push failed: fatal: Authentication failed")
+    assert not any("someone pushed" in c for c in w.board.comments)
+    assert not any(c.startswith("🔧") for c in w.board.comments)
+
+
+def test_auto_truncated_file_list_is_sensitive(w):
+    w.gh.pr_data["files"] = [{"path": "src/a.py"}]
+    w.gh.pr_data["changedFiles"] = 250
+    assert w.run("auto") == 0
+    assert w.gh.merges == [] and w.board.card["status"] == "testing"
+    assert any(c.startswith("🛡") for c in w.board.comments)
+
+
+def test_button_truncated_file_list_still_merges(w):
+    w.gh.pr_data["changedFiles"] = 250
+    assert w.run("button") == 0
+    assert w.gh.merges == ["sha0"]
+
+
+def test_ci_turns_red_during_review_no_merge(w):
+    w.gh.checks_script = [_c("pass"), _c("fail")]
+    assert w.run() == 0
+    assert w.gh.merges == []
+
+
+def test_ci_turns_pending_during_review_regates(w):
+    w.gh.checks_script = [_c("pass"), _c("pending"), _c("pass")]
+    assert w.run() == 0
+    assert w.gh.merges == ["sha0"] and w.claude.reviews == 2
+
+
+def test_head_moves_during_review_regates(w):
+    n = {"i": 0}
+    orig = w.claude.review
+
+    def review(*a):
+        n["i"] += 1
+        if n["i"] == 1:
+            w.gh.pr_data["headRefOid"] = "sha9"
+        return orig(*a)
+    w.claude.review = review
+    assert w.run() == 0
+    assert w.gh.merges == ["sha9"] and "sha0" not in w.gh.merges
+    assert w.claude.reviews == 2
+
+
+def test_invalid_merge_method_blocks_before_review(w, monkeypatch):
+    monkeypatch.setenv("KANBAN_MERGE_METHOD", "yolo")
+    assert w.run() == 0
+    (_, comment, _), = w.blocked
+    assert comment.startswith("review: ") and "yolo" in comment
+    assert w.claude.reviews == 0 and w.gh.merges == []
+
+
+def test_archived_before_merge_aborts(w):
+    calls = {"n": 0}
+
+    def archive():
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            w.board.card["archived_at"] = "2026-01-01"
+    w.board.on_task = archive
+    assert w.run() == 0
+    assert w.gh.merges == []
+
+
+def test_done_move_error_after_merge_does_not_crash(w):
+    def boom(*a, **k):
+        raise urllib.error.URLError("down")
+    w.board.move = boom
+    assert w.run() == 0
+    assert w.gh.merges == ["sha0"]
+    assert any(c.startswith("✅ merged #7 at sha0") and "could not move the card" in c
+               for c in w.board.comments)
+
+
+def test_board_move_false_on_4xx_raises_on_5xx(monkeypatch):
+    b = runner.Board("http://x")
+
+    def fail(code):
+        def urlopen(req, timeout=0):
+            raise urllib.error.HTTPError("http://x", code, "err", {}, io.BytesIO(b""))
+        return urlopen
+    monkeypatch.setattr(urllib.request, "urlopen", fail(409))
+    assert b.move("T-1", "done", "c", "testing") is False
+    monkeypatch.setattr(urllib.request, "urlopen", fail(500))
+    with pytest.raises(urllib.error.HTTPError):
+        b.move("T-1", "done", "c", "testing")
+
+
+def test_git_passes_gh_token_env(monkeypatch):
+    from kanban_ui.review import adapters
+    seen = []
+    monkeypatch.setattr(adapters, "_run", lambda cmd, **kw: (seen.append(kw["env"]), (0, "", ""))[1])
+    g = runner.Git(Path("/run"), {"GH_TOKEN": "tok"})
+    g.push(Path("/wt"), "feat")
+    assert seen[0]["GH_TOKEN"] == "tok" and seen[0]["GIT_AUTHOR_NAME"]
+
+
+def test_claude_review_denies_push_and_merge(monkeypatch, tmp_path):
+    c = runner.Claude({})
+    seen = []
+    monkeypatch.setattr(c, "_call", lambda args, wt, rd, stem: seen.append(args) or {})
+    c.review(tmp_path, URL, tmp_path, 1)
+    assert "--disallowedTools" in seen[0] and "Bash(gh pr merge:*)" in seen[0]
 
 
 # --- adapter helpers (no real gh/git/claude) -------------------------------

@@ -21,7 +21,8 @@ log = logging.getLogger("kanban.review.runner")
 CLAUDE_TIMEOUT_SEC = 30 * 60
 MERGE_METHODS = ("merge", "squash", "rebase")
 _NO_CHECKS = re.compile(r"no checks reported", re.IGNORECASE)
-_HEAD_MOVED = re.compile(r"head branch was modified|match-head-commit|head commit", re.IGNORECASE)
+_HEAD_MOVED = re.compile(r"head branch was modified|head commit", re.IGNORECASE)
+DENIED = ("Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(git rebase:*)")
 _BAD_RUN = {"failure", "cancelled", "timed_out"}
 
 
@@ -111,9 +112,10 @@ class Gh:
         return out
 
     def pr(self, url: str) -> dict:
-        fields = "number,state,isDraft,headRefName,headRefOid,baseRefName,mergeable,url,files"
+        fields = "number,state,isDraft,headRefName,headRefOid,baseRefName,mergeable,url,files,changedFiles"
         data = json.loads(self._must("pr", "view", url, "--json", fields))
         data["files"] = [{"path": f["path"]} for f in data.get("files") or []]
+        data["changedFiles"] = data.get("changedFiles") or len(data["files"])
         return data
 
     def checks(self, url: str) -> list[dict]:
@@ -162,11 +164,12 @@ class Gh:
 
 
 class Git:
-    def __init__(self, run_dir: Path):
+    def __init__(self, run_dir: Path, env: dict | None = None):
         self.run_dir = Path(run_dir)
+        self.env = env or {}
 
     def _git(self, *args: str, cwd: str | Path | None = None) -> tuple[int, str]:
-        rc, out, err = _run(["git", *args], cwd=cwd, env={**os.environ, **git_identity_env()})
+        rc, out, err = _run(["git", *args], cwd=cwd, env={**os.environ, **self.env, **git_identity_env()})
         return rc, (out + err)
 
     def _must(self, *args: str, cwd: str | Path | None = None) -> str:
@@ -189,7 +192,7 @@ class Git:
         return self._must("-C", str(wt), "rev-parse", "HEAD").strip()
 
     def subjects(self, wt: Path, since: str) -> list[str]:
-        out = self._must("-C", str(wt), "log", "--format=%s", f"{since}..HEAD")
+        out = self._must("-C", str(wt), "log", "--first-parent", "--format=%s", f"{since}..HEAD")
         return [ln for ln in out.splitlines() if ln.strip()]
 
     def push(self, wt: Path, head: str) -> tuple[bool, str]:
@@ -277,7 +280,8 @@ class Claude:
         number = int(pr_url.rstrip("/").rsplit("/", 1)[1])
         args = ["-p", core.review_prompt(pr_url, number), "--output-format", "json",
                 "--json-schema", json.dumps(core.VERDICT_SCHEMA),
-                "--permission-mode", "dontAsk", "--allowedTools", "Bash", "Read", "Grep", "Glob"]
+                "--permission-mode", "dontAsk", "--allowedTools", "Bash", "Read", "Grep", "Glob",
+                "--disallowedTools", *DENIED]
         return self._call(args, wt, run_dir, f"review-{n}")
 
     def fix(self, wt: Path, findings_text: str, run_dir: Path, n: int) -> dict:
@@ -291,6 +295,5 @@ class Claude:
         )
         args = ["-p", prompt, "--output-format", "json", "--permission-mode", "dontAsk",
                 "--allowedTools", "Bash", "Read", "Edit", "Write", "Grep", "Glob",
-                "--disallowedTools", "Bash(git push:*)", "Bash(gh pr merge:*)",
-                "Bash(git rebase:*)"]
+                "--disallowedTools", *DENIED]
         return self._call(args, wt, run_dir, f"fix-{n}")

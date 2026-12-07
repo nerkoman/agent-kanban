@@ -28,6 +28,8 @@ CI_DEADLINE_SEC = 30 * 60
 RERUN_GRACE_SEC = 120
 RUN_DEADLINE_SEC = 2 * 3600
 MAX_FIX_ROUNDS = 2
+_PUSH_RACE = re.compile(r"non-fast-forward|fetch first|rejected|stale info", re.IGNORECASE)
+MERGE_METHODS = ("merge", "squash", "rebase")
 _PR_URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)/?")
 
 
@@ -68,6 +70,7 @@ class _Run:
         self.task_id, self.mode = task_id, mode
         self.board, self.gh, self.git, self.claude, self.clock = board, gh, git, claude, clock
         self.run_dir = run_dir
+        self.method = "merge"
         self.started = clock.now()
         self.rounds = self.reviews = 0
         self.head_moves = self.push_rejections = 0
@@ -107,6 +110,7 @@ class _Run:
     # --- phases ----------------------------------------------------------
 
     def start(self) -> None:
+        self.method = os.environ.get("KANBAN_MERGE_METHOD") or "merge"
         card = self.board.task(self.task_id)
         if card["status"] != "testing" or card.get("archived_at"):
             self.say(f"review: card is {card['status']}"
@@ -127,6 +131,8 @@ class _Run:
         path = (self.board.project(card["project_id"]) or {}).get("path")
         if not path:
             raise _Block("review: project has no local path")
+        if self.method not in MERGE_METHODS:
+            raise _Block(f"review: invalid KANBAN_MERGE_METHOD {self.method!r}")
         self.repo_path, self.head = path, pr["headRefName"]
         self.wt = self.git.checkout(path, self.head)
 
@@ -180,23 +186,26 @@ class _Run:
         if out.get("_rc", 0) != 0 or out.get("is_error"):
             raise _Block(f"review: fix round {n} failed: {str(out.get('result') or '')[:300]}")
         subjects = self.git.subjects(self.wt, old)
-        self.say("\n".join([f"🔧 fix round {n}:", *subjects]))
         ok, msg = self.git.push(self.wt, self.head)
-        if not ok:
+        if ok:
+            self.say("\n".join([f"🔧 fix round {n}:", *subjects]))
+        else:
+            if not _PUSH_RACE.search(msg):
+                raise _Block(f"review: push failed: {msg[:300]}")
             self.push_rejections += 1
             if self.push_rejections > 1:
                 raise _Block(f"review: push rejected twice: {msg[:300]}")
             self.say("review: push rejected (someone pushed meanwhile); re-checking")
             self.git.refresh(self.wt, self.head)
 
-    def _head_moved(self) -> None:
+    def _head_moved(self, why: str = "PR head kept moving while merging") -> None:
         self.head_moves += 1
         if self.head_moves > 1:
-            raise _Block("review: PR head kept moving while merging, not merging")
+            raise _Block(f"review: {why}, not merging")
         self.git.refresh(self.wt, self.head)
 
     def loop(self) -> None:
-        method = os.environ.get("KANBAN_MERGE_METHOD") or "merge"
+        method = self.method
         while True:
             self._check_deadline()
             pr = self._fresh_pr()
@@ -246,13 +255,26 @@ class _Run:
         if pr["headRefOid"] != reviewed:
             self._head_moved()
             return False
+        checks = self.gh.checks(self.url)
+        state = core.ci_state(checks)
+        if state != "success" and not (state == "none" and not self.had_checks):
+            self._head_moved(f"CI is no longer green ({state}) after the review")
+            return False
         if self.mode == "auto":
-            hits = core.sensitive([f["path"] for f in pr.get("files") or []])
-            if hits:
-                self.say("🛡 reviewed and green, but it touches "
-                         f"{', '.join(hits)}: needs your merge (click Review & merge)")
+            files = pr.get("files") or []
+            hits = core.sensitive([f["path"] for f in files])
+            extra = (pr.get("changedFiles") or 0) - len(files)
+            if hits or extra > 0:
+                what = ", ".join(hits) if hits else f"{len(files)}+ files"
+                if hits and extra > 0:
+                    what += f" and {extra} more files not listed"
+                elif extra > 0:
+                    what = f"more files than GitHub lists ({pr['changedFiles']} changed)"
+                self.say(f"🛡 reviewed and green, but it touches {what}: "
+                         "needs your merge (click Review & merge)")
                 return True
-        if self.board.task(self.task_id)["status"] != "testing":
+        card = self.board.task(self.task_id)
+        if card["status"] != "testing" or card.get("archived_at"):
             self.say("review: card left Testing, not merging")
             return True
         status, text = self.gh.merge(self.url, method, reviewed)
@@ -262,8 +284,12 @@ class _Run:
         if status != "ok":
             raise _Block(f"review: merge refused: {text[:400]}")
         done = f"✅ merged #{pr['number']} at {reviewed[:7]}"
-        if not self.board.move(self.task_id, "done", done, "testing"):
-            self.say(done)
+        try:
+            if not self.board.move(self.task_id, "done", done, "testing"):
+                self.say(done)
+        except Exception as e:
+            log.exception("could not move the card to done")
+            self.say(f"{done} (could not move the card: {e})")
         return True
 
     def block(self, reason: str) -> None:
@@ -271,7 +297,7 @@ class _Run:
             self.say(reason)
 
 
-def run(task_id: str, mode: str, *, board, gh, git, claude, clock, run_dir: Path | None = None) -> int:
+def run(task_id: str, mode: str, *, board, gh, git, claude, clock, run_dir: Path) -> int:
     r = _Run(task_id, mode, board, gh, git, claude, clock, run_dir)
     try:
         try:
