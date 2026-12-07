@@ -743,7 +743,7 @@ def get_task(
 
 
 @app.post("/api/tasks/{task_id}/review")
-def review_task(task_id: str) -> dict[str, Any]:
+async def review_task(task_id: str) -> dict[str, Any]:
     """Start the built-in review job (agent review, then merge) for a card."""
     t = _store.get_task(task_id, history_limit=0)
     if not t:

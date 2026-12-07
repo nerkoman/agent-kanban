@@ -102,3 +102,18 @@ def test_review_rule_shape():
     assert rule["id"] == REVIEW_KEY and rule["name"] == "review"
     assert rule["action"]["args"][-2:] == ["{task_id}", "{mode}"]
     assert rule["action"]["log_file"].endswith("review.log")
+
+
+def test_review_real_start_path(client, monkeypatch):
+    """Unmocked _start (needs the event loop); only the process body is stubbed."""
+    async def fake_run(self, job):
+        return None
+
+    monkeypatch.setattr(rules_mod.CommandRunner, "_run", fake_run)
+    t = _card()
+    try:
+        r = client.post(f"/api/tasks/{t.id}/review")
+        assert r.status_code == 200
+        assert main._store.command_runs(REVIEW_KEY, t.id) == 1
+    finally:
+        rules_mod._commands._running.pop((REVIEW_KEY, t.id), None)

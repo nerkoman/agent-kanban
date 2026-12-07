@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
 from typing import Any, Literal
 
 from kanban_store import Store
@@ -34,7 +33,7 @@ def review_rule() -> dict[str, Any]:
             "cmd": sys.executable,
             "args": ["-m", "kanban_ui.review", "{task_id}", "{mode}"],
             "env": {"KANBAN_URL": _board_url()},
-            "log_file": str(Path(rules_mod._default_log_file("review")).with_name("review.log")),
+            "log_file": rules_mod._default_log_file("review"),
             "max_concurrent": int(os.environ.get("KANBAN_REVIEW_MAX_CONCURRENT") or 1),
             "max_runs": REVIEW_MAX_RUNS,
         },
