@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=Cinzel:wght@500;600;700&family=Marcellus&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.2.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=0.2.1" />
   <script>
     // Apply saved theme and profile before body parses — no flash of wrong styles.
     // Also accept ?theme=light|dark and ?profile=standard|cyberpunk|horizon
@@ -103,93 +103,104 @@
   </div>
 
   <!-- ========== Task detail modal ========== -->
-  <div class="modal" id="modal" hidden>
+  <div class="modal modal--task" id="modal" hidden>
     <div class="modal__backdrop" data-close></div>
-    <div class="modal__panel">
-      <header class="modal__head">
-        <span class="task-id" id="m-id">T-???</span>
-        <span class="chip chip--status" id="m-status">…</span>
-        <button class="btn btn--icon" data-close aria-label="Close">×</button>
+    <div class="modal__panel td" id="m-panel" role="dialog" aria-modal="true" aria-labelledby="m-title">
+      <header class="td__head">
+        <div class="td__bar">
+          <button type="button" class="td__id" id="m-id">T-???</button>
+          <span class="td__status" id="m-status">…</span>
+          <span class="td__flag" id="m-archived" hidden>Archived</span>
+          <button class="btn btn--icon" data-close aria-label="Close">×</button>
+        </div>
+        <textarea class="td__title" id="m-title" rows="1" spellcheck="true" placeholder="Card title"></textarea>
       </header>
-      <div class="modal__body">
-        <div class="field">
-          <label>Title</label>
-          <input type="text" id="m-title" />
+
+      <div class="td__body">
+        <div class="td__main">
+          <section class="td__section">
+            <label class="td__label" for="m-description">Description</label>
+            <textarea class="td__prose" id="m-description" rows="2" placeholder="What needs doing, and why"></textarea>
+          </section>
+          <section class="td__section">
+            <label class="td__label" for="m-acceptance">Acceptance criteria</label>
+            <textarea class="td__prose" id="m-acceptance" rows="2" placeholder="How you'll know it's done"></textarea>
+          </section>
+          <section class="td__section td__activity" aria-labelledby="m-activity-label">
+            <h3 class="td__label" id="m-activity-label">Activity</h3>
+            <ol class="timeline history" id="m-history"></ol>
+            <div class="td__comment comment-add">
+              <input type="text" id="m-comment" placeholder="Write a comment" aria-label="Comment" />
+              <button class="btn btn--ghost" id="btn-add-comment">Comment</button>
+            </div>
+          </section>
         </div>
-        <div class="field-row">
-          <div class="field">
-            <label>Priority</label>
-            <select id="m-priority">
-              <option value="critical">Critical</option>
-              <option value="high">High</option>
-              <option value="normal">Normal</option>
-              <option value="low">Low</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Size</label>
-            <select id="m-size">
-              <option value="S">S — &lt;30 min</option>
-              <option value="M">M — &lt;2 h</option>
-              <option value="L">L — &gt;2 h</option>
-              <option value="XL">XL</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Assignee</label>
-            <input type="text" id="m-assignee" placeholder="— (e.g. claude, agent:reviewer)" />
-          </div>
-        </div>
-        <div class="field">
-          <label>Description</label>
-          <textarea id="m-description" rows="6"></textarea>
-        </div>
-        <div class="field">
-          <label>Acceptance criteria</label>
-          <textarea id="m-acceptance" rows="4"></textarea>
-        </div>
-        <div class="field">
-          <label>External blocker</label>
-          <input type="text" id="m-blocker" placeholder="e.g. DevOps: monitoring.viewer (empty = none)" />
-        </div>
-        <div class="field">
-          <label>Links</label>
-          <div class="links" id="m-links"></div>
-          <div class="link-add">
-            <select id="m-link-type">
-              <option value="memory">memory</option>
-              <option value="file">file</option>
-              <option value="pr">pr</option>
-              <option value="url">url</option>
-              <option value="plan">plan</option>
-            </select>
-            <input type="text" id="m-link-value" placeholder="filename or url" />
-            <button class="btn btn--ghost" id="btn-add-link">+</button>
-          </div>
-        </div>
-        <div class="field" id="m-review-field" hidden>
-          <label>Review</label>
-          <div class="review-row">
-            <button class="btn" id="btn-review">Review &amp; merge</button>
-            <span class="worker__hint" id="m-review-hint"></span>
-          </div>
-        </div>
-        <div class="field" id="m-worker-field" hidden>
-          <label>Worker</label>
-          <div id="m-worker"></div>
-        </div>
-        <div class="field">
-          <label>History</label>
-          <div class="history" id="m-history"></div>
-        </div>
-        <div class="field">
-          <label>Add comment</label>
-          <div class="comment-add">
-            <input type="text" id="m-comment" placeholder="Comment text" />
-            <button class="btn btn--ghost" id="btn-add-comment">+</button>
-          </div>
-        </div>
+
+        <aside class="td__rail">
+          <dl class="props">
+            <div class="prop">
+              <dt><label for="m-priority">Priority</label></dt>
+              <dd>
+                <select id="m-priority">
+                  <option value="critical">Critical</option>
+                  <option value="high">High</option>
+                  <option value="normal">Normal</option>
+                  <option value="low">Low</option>
+                </select>
+              </dd>
+            </div>
+            <div class="prop">
+              <dt><label for="m-size">Size</label></dt>
+              <dd>
+                <select id="m-size">
+                  <option value="S">S, under 30 min</option>
+                  <option value="M">M, under 2 h</option>
+                  <option value="L">L, over 2 h</option>
+                  <option value="XL">XL</option>
+                </select>
+              </dd>
+            </div>
+            <div class="prop">
+              <dt><label for="m-assignee">Assignee</label></dt>
+              <dd><input type="text" id="m-assignee" placeholder="Unassigned" title="e.g. claude, agent:reviewer" /></dd>
+            </div>
+            <div class="prop prop--blocker">
+              <dt><label for="m-blocker">Blocked by</label></dt>
+              <dd><textarea id="m-blocker" rows="1" placeholder="Nothing" title="An outside dependency, e.g. DevOps: monitoring.viewer"></textarea></dd>
+            </div>
+          </dl>
+
+          <section class="td__group td__group--review" id="m-review-field" hidden>
+            <h3 class="td__label">Review</h3>
+            <div class="review-row">
+              <button class="btn btn--primary" id="btn-review">Review &amp; merge</button>
+              <span class="worker__hint" id="m-review-hint"></span>
+            </div>
+          </section>
+
+          <section class="td__group" id="m-worker-field" hidden>
+            <h3 class="td__label">Worker</h3>
+            <div class="worker" id="m-worker"></div>
+          </section>
+
+          <section class="td__group">
+            <h3 class="td__label">Links</h3>
+            <div class="links" id="m-links"></div>
+            <div class="link-add">
+              <select id="m-link-type" aria-label="Link type">
+                <option value="memory">memory</option>
+                <option value="file">file</option>
+                <option value="pr">pr</option>
+                <option value="url">url</option>
+                <option value="plan">plan</option>
+              </select>
+              <input type="text" id="m-link-value" placeholder="File name or URL" aria-label="Link" />
+              <button class="btn btn--ghost" id="btn-add-link" aria-label="Add link">Add</button>
+            </div>
+          </section>
+        </aside>
       </div>
+
       <footer class="modal__foot">
         <button class="btn btn--ghost modal__foot-left" id="btn-archive-task" title="Hide from the board, keep the status">Archive</button>
         <button class="btn btn--ghost" data-close>Cancel</button>
@@ -367,6 +378,6 @@
   <div class="toast" id="toast" hidden></div>
 
   <script src="/static/vendor/Sortable.min.js"></script>
-  <script src="/static/app.js?v=0.2.0"></script>
+  <script src="/static/app.js?v=0.2.1"></script>
 </body>
 </html>

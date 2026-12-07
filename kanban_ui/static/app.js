@@ -556,7 +556,9 @@ async function openTaskModal(taskId) {
   $("#modal").dataset.taskId = t.id;
   $("#m-id").textContent = t.id;
   $("#m-id").title = "Copy link to this card";
-  $("#m-status").textContent = (STATUS_TITLE[t.status] || t.status) + (t.archived_at ? " · archived" : "");
+  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
+  $("#m-status").dataset.status = t.status;
+  $("#m-archived").hidden = !t.archived_at;
   $("#m-title").value = t.title || "";
   $("#m-priority").value = t.priority || "normal";
   $("#m-size").value = t.size || "M";
@@ -570,7 +572,10 @@ async function openTaskModal(taskId) {
   renderReview(t);
   renderHistory(t.history, t.history_total);
   $("#m-comment").value = "";
+  syncModalPriority();
   $("#modal").hidden = false;
+  $(".td__body").scrollTop = 0;
+  fitTitle();
   history.replaceState(history.state, "", `/p/${t.project_id}/t/${encodeURIComponent(t.id)}`);
 }
 
@@ -600,6 +605,21 @@ async function toggleArchiveTask() {
   }
 }
 
+// Grow the title and prose fields to fit their text, so the sheet scrolls, not each field.
+const FIT_FIELDS = ["#m-title", "#m-description", "#m-acceptance", "#m-blocker"];
+function fitField(el) {
+  const border = el.offsetHeight - el.clientHeight;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight + border}px`;
+}
+function fitTitle() {
+  FIT_FIELDS.forEach((sel) => fitField($(sel)));
+}
+
+function syncModalPriority() {
+  $("#m-panel").dataset.priority = $("#m-priority").value;
+}
+
 const WORKER_HINT = {
   question: "Reply in a comment below to answer.",
   approval: "Open the worker's tab in super.engineering to approve.",
@@ -614,18 +634,21 @@ function renderWorker(a) {
     el.innerHTML = "";
     return;
   }
-  const stale = agentStale(a) ? ` <span class="worker__stale">· stale: sync not running?</span>` : "";
-  const rows = [
-    `<div class="worker__row"><b>State</b> ${AGENT_ICON[a.state] || ""} ${escapeHTML(a.state)}</div>`,
-    a.worktree ? `<div class="worker__row"><b>Worktree</b> ${escapeHTML(a.worktree)}</div>` : "",
-    `<div class="worker__row"><b>Updated</b> ${escapeHTML(localTime(a.updated_at))}${stale}</div>`,
+  const stale = agentStale(a) ? `<span class="worker__stale">Stale: is sync running?</span>` : "";
+  const row = (k, v) => `<div class="worker__row"><dt>${k}</dt><dd>${v}</dd></div>`;
+  const dl = [
+    row("State", `<span class="worker__state worker__state--${escapeHTML(a.state)}">${AGENT_ICON[a.state] || ""} ${escapeHTML(a.state)}</span>`),
+    a.worktree ? row("Worktree", `<code>${escapeHTML(a.worktree)}</code>`) : "",
   ];
   if (a.pr_number != null) {
     const label = `#${escapeHTML(String(a.pr_number))}`;
     const u = safeUrl(a.pr_url);
     const link = u ? `<a href="${escapeHTML(u)}" target="_blank" rel="noopener">${label}</a>` : label;
-    rows.push(`<div class="worker__row"><b>PR</b> ${link} · CI ${escapeHTML(a.ci)} ${CI_ICON[a.ci] || ""}</div>`);
+    const ci = a.ci ? ` <span class="worker__ci worker__ci--${escapeHTML(a.ci)}">CI ${escapeHTML(a.ci)} ${CI_ICON[a.ci] || ""}</span>` : "";
+    dl.push(row("PR", link + ci));
   }
+  dl.push(row("Updated", escapeHTML(localTime(a.updated_at)) + stale));
+  const rows = [`<dl class="worker__rows">${dl.join("")}</dl>`];
   if (a.state === "question" && a.detail) {
     rows.push(`<pre class="worker__detail">${escapeHTML(a.detail)}</pre>`);
   }
@@ -703,9 +726,29 @@ function renderLinks(links) {
     if (l.type === "url" || l.type === "pr") a.href = l.value;
     a.target = "_blank";
     a.rel = "noopener";
-    a.innerHTML = `<span class="link-type">${l.type}</span>${escapeHTML(l.value)}`;
+    a.title = l.value;
+    a.innerHTML = `<span class="link-type">${escapeHTML(l.type)}</span><span class="link-value">${escapeHTML(linkLabel(l))}</span>`;
     el.appendChild(a);
   }
+}
+
+// GitHub PR URLs read better as owner/repo#123.
+function linkLabel(l) {
+  const m = /^https?:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(l.value || "");
+  return m ? `${m[1]}#${m[2]}` : l.value;
+}
+
+const HISTORY_VERB = {
+  create: "created the card",
+  comment: "commented",
+  update: "edited the card",
+  assign: "changed the assignee",
+  archive: "archived the card",
+  unarchive: "restored the card",
+};
+
+function statusName(s) {
+  return STATUS_TITLE[s] || s || "?";
 }
 
 function renderHistory(history, total) {
@@ -713,28 +756,35 @@ function renderHistory(history, total) {
   el.innerHTML = "";
   const hidden = (total || 0) - (history || []).length;
   if (hidden > 0) {
-    const more = document.createElement("div");
-    more.className = "h-row h-more";
-    more.textContent = `${hidden} older entries not shown (GET /api/tasks/{id}/history pages through them)`;
+    const more = document.createElement("li");
+    more.className = "tl tl--more";
+    more.textContent = `${hidden} older entries not shown. GET /api/tasks/{id}/history pages through them.`;
     el.appendChild(more);
   }
   for (const h of (history || [])) {
-    const row = document.createElement("div");
-    row.className = "h-row";
-    const ts = localTime(h.ts);
-    const text = h.action === "move"
-      ? `${h.from_status || "—"} → ${h.to_status || "—"}` + (h.comment ? ` — ${h.comment}` : "")
-      : (h.comment || "");
-    row.innerHTML = `
-      <span class="h-ts">${ts}</span>
-      <span class="h-actor">${escapeHTML(h.actor)}</span>
-      <span class="h-act">${h.action}</span>
-      <span class="h-text">${escapeHTML(text)}</span>
-    `;
-    el.appendChild(row);
+    const li = document.createElement("li");
+    li.className = `tl tl--${h.action}`;
+    let what;
+    if (h.action === "move") {
+      what = `moved it from <span class="tl__st" data-status="${escapeHTML(h.from_status || "")}">${escapeHTML(statusName(h.from_status))}</span>`
+        + ` to <span class="tl__st" data-status="${escapeHTML(h.to_status || "")}">${escapeHTML(statusName(h.to_status))}</span>`;
+    } else if (h.action === "create" && h.to_status) {
+      what = `created it in <span class="tl__st" data-status="${escapeHTML(h.to_status)}">${escapeHTML(statusName(h.to_status))}</span>`;
+    } else {
+      what = escapeHTML(HISTORY_VERB[h.action] || h.action);
+    }
+    if (h.action === "move" && h.to_status) li.dataset.status = h.to_status;
+    const note = h.comment ? `<div class="tl__note">${escapeHTML(h.comment)}</div>` : "";
+    li.innerHTML = `
+      <div class="tl__line">
+        <span class="tl__actor">${escapeHTML(h.actor)}</span>
+        <span class="tl__what">${what}</span>
+        <time class="tl__ts" datetime="${escapeHTML(h.ts)}">${escapeHTML(localTime(h.ts))}</time>
+      </div>${note}`;
+    el.appendChild(li);
   }
   if (!history || !history.length) {
-    el.innerHTML = `<span class="h-text" style="color: var(--muted)">empty</span>`;
+    el.innerHTML = `<li class="tl tl--empty">No activity yet.</li>`;
   }
 }
 
@@ -752,13 +802,13 @@ async function saveModal() {
   const taskId = $("#modal").dataset.taskId;
   if (!taskId) return;
   const payload = {
-    title: $("#m-title").value.trim(),
+    title: $("#m-title").value.replace(/\s*\n\s*/g, " ").trim(),
     description: $("#m-description").value,
     acceptance: $("#m-acceptance").value,
     priority: $("#m-priority").value,
     size: $("#m-size").value,
     // "" clears the blocker (null would mean "leave unchanged")
-    external_blocker: $("#m-blocker").value.trim(),
+    external_blocker: $("#m-blocker").value.replace(/\s*\n\s*/g, " ").trim(),
   };
   const assignee = $("#m-assignee").value.trim();
   try {
@@ -1456,6 +1506,21 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("#btn-resume-automation").addEventListener("click", toggleAutomation);
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
+  $("#m-priority").addEventListener("change", syncModalPriority);
+  FIT_FIELDS.forEach((sel) => $(sel).addEventListener("input", (e) => fitField(e.target)));
+  // Re-fit once web fonts land (glyph widths change line breaks) and on resize.
+  const refit = () => { if (!$("#modal").hidden) fitTitle(); };
+  if (document.fonts) document.fonts.ready.then(refit);
+  window.addEventListener("resize", refit);
+  ["#m-title", "#m-blocker"].forEach((sel) => $(sel).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") e.preventDefault();   // one-line values; the field only wraps
+  }));
+  $("#m-comment").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addComment(); }
+  });
+  $("#m-link-value").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addLink(); }
+  });
   refreshAutomation();
   setInterval(refreshAutomation, 30000);
   $("#btn-sidebar").addEventListener("click", toggleSidebar);
